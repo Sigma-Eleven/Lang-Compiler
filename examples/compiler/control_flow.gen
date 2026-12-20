@@ -1,0 +1,15 @@
+// 分支与循环示例，可分别用 --ast 和 --emit-ir 观察前后端结构
+num(total) { 0 }
+num(limit) { 9 }
+
+for(i, 1, limit) {
+    if (i == 3) {
+        continue {}
+    } elif (i > 6) {
+        break {}
+    } else {
+        total = total + i
+    }
+}
+
+num(result) { total * 2 }

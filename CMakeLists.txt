@@ -1,0 +1,135 @@
+cmake_minimum_required(VERSION 3.16)
+project(Lang VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+    add_compile_options(/W4 /utf-8)
+else()
+    add_compile_options(-Wall -Wextra -pedantic)
+endif()
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+
+set(LANG_SOURCES
+    src/ast.cpp
+    src/ast_printer.cpp
+    src/interpreter.cpp
+    src/interpreter_stmt.cpp
+    src/ir_generator.cpp
+    src/lexer.cpp
+    src/main.cpp
+    src/parser.cpp
+    src/parser_expr.cpp
+)
+
+set(LANG_HEADERS
+    include/ast.h
+    include/ast_printer.h
+    include/interpreter.h
+    include/ir_generator.h
+    include/lexer.h
+    include/parser.h
+)
+
+add_executable(lang ${LANG_SOURCES} ${LANG_HEADERS})
+target_include_directories(lang PRIVATE include)
+
+set_target_properties(lang PROPERTIES
+    OUTPUT_NAME "lang"
+    DEBUG_POSTFIX "_d"
+)
+
+target_compile_definitions(lang PRIVATE
+    $<$<CONFIG:Debug>:DEBUG>
+    $<$<CONFIG:Release>:NDEBUG>
+)
+
+install(TARGETS lang
+    RUNTIME DESTINATION bin
+    LIBRARY DESTINATION lib
+    ARCHIVE DESTINATION lib
+)
+
+install(DIRECTORY include/
+    DESTINATION include
+    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp"
+)
+
+install(DIRECTORY examples/
+    DESTINATION share/lang/examples
+)
+
+install(FILES README.md LICENSE
+    DESTINATION share/lang
+)
+
+set(CPACK_PACKAGE_NAME "Lang")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Lang Compiler - Lightweight DSL Compiler and Interpreter")
+set(CPACK_PACKAGE_VENDOR "Lang Compiler Project")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+include(CPack)
+
+add_custom_target(clean-output
+    COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_SOURCE_DIR}/output
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_SOURCE_DIR}/output
+    COMMENT "Cleaning output directory"
+)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(value_state_tests
+        tests/value_state_tests.cpp
+        src/interpreter.cpp
+        src/interpreter_stmt.cpp
+    )
+    target_include_directories(value_state_tests PRIVATE include)
+    set_target_properties(value_state_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+    add_test(NAME test_value_state COMMAND $<TARGET_FILE:value_state_tests>)
+    set_tests_properties(test_value_state PROPERTIES TIMEOUT 30)
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        foreach(test_suite lexer parser ir cli interpreter)
+            add_test(
+                NAME test_${test_suite}
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_tests.py
+                    --exe $<TARGET_FILE:lang>
+                    --suite ${test_suite}
+            )
+            set_tests_properties(test_${test_suite} PROPERTIES
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                TIMEOUT 60
+            )
+        endforeach()
+        add_test(
+            NAME test_differential
+            COMMAND
+                ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/differential_tests.py
+                --exe $<TARGET_FILE:lang>
+        )
+        add_test(
+            NAME test_integer_boundary
+            COMMAND
+                ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/integer_boundary_tests.py
+                --exe $<TARGET_FILE:lang>
+        )
+        set_tests_properties(test_differential test_integer_boundary PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            TIMEOUT 180
+        )
+    else()
+        message(WARNING "Python 3 was not found; system tests are disabled")
+    endif()
+endif()

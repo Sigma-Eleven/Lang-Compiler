@@ -1,0 +1,7 @@
+// 嵌套循环示例
+num(sum) { 0 }
+for(x, 1, 2) {
+    for(y, 1, x) {
+        sum = sum + y
+    }
+}
