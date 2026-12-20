@@ -2,7 +2,7 @@
 
 **Lightweight DSL Compiler and Interpreter**
 
-Lang Compiler 是一个基于 C++17 的轻量级领域特定语言（DSL）编译器与解释器，以游戏卡牌数据生成脚本为应用场景。项目提供完整的语言处理流程：Lexer、Parser、AST、AST 可视化、Interpreter、三地址码（TAC）IR 生成和分阶段命令行入口。
+Lang Compiler 是一个基于 C++17 实现的轻量级领域特定语言（DSL）编译器与解释器。项目实现了从源代码词法分析、语法分析、抽象语法树（AST）构建，到程序解释执行和三地址码（TAC）中间表示生成的语言处理流程，并提供 AST 可视化及多模式命令行接口，涵盖了编译器前端、中间表示生成与解释执行等核心环节。
 
 原始项目：<https://github.com/Sigma-Eleven/LuduScript>。Lang Compiler 在原项目已有的 Lexer、Parser、AST、Interpreter 和 JSON 输出基础上完成课程设计改造，并统一更名为 Lang。
 
