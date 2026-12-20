@@ -1,4 +1,4 @@
-name: Build and Release
+name: CI
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
     branches: [ main ]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   BUILD_TYPE: Release
@@ -123,133 +123,3 @@ jobs:
       with:
         name: lang-windows
         path: build/bin/Release/lang.exe
-
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-
-    - name: Get version
-      id: version
-      run: |
-        # 获取最新的标签版本
-        LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
-        echo "Latest tag: $LATEST_TAG"
-        
-        # 提取版本号并递增
-        if [[ $LATEST_TAG =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-          MAJOR=${BASH_REMATCH[1]}
-          MINOR=${BASH_REMATCH[2]}
-          PATCH=${BASH_REMATCH[3]}
-          NEW_PATCH=$((PATCH + 1))
-          NEW_VERSION="v${MAJOR}.${MINOR}.${NEW_PATCH}"
-        else
-          NEW_VERSION="v0.1.0"
-        fi
-        
-        echo "New version: $NEW_VERSION"
-        echo "version=$NEW_VERSION" >> $GITHUB_OUTPUT
-        echo "tag=$NEW_VERSION" >> $GITHUB_OUTPUT
-
-    - name: Download all artifacts
-      uses: actions/download-artifact@v4
-      with:
-        path: ./artifacts
-
-    - name: Prepare release assets
-      run: |
-        mkdir -p release
-        
-        # 处理 Linux 版本
-        if [ -f "./artifacts/lang-linux/lang" ]; then
-          cp "./artifacts/lang-linux/lang" "./release/lang-linux"
-          chmod +x "./release/lang-linux"
-        elif [ -f "./artifacts/lang-linux/bin/lang" ]; then
-          cp "./artifacts/lang-linux/bin/lang" "./release/lang-linux"
-          chmod +x "./release/lang-linux"
-        fi
-        
-        # 处理 Windows 版本
-        if [ -f "./artifacts/lang-windows/lang.exe" ]; then
-          cp "./artifacts/lang-windows/lang.exe" "./release/lang-windows.exe"
-        elif [ -f "./artifacts/lang-windows/bin/lang.exe" ]; then
-          cp "./artifacts/lang-windows/bin/lang.exe" "./release/lang-windows.exe"
-        elif [ -f "./artifacts/lang-windows/Release/lang.exe" ]; then
-          cp "./artifacts/lang-windows/Release/lang.exe" "./release/lang-windows.exe"
-        fi
-        
-        # 处理 macOS 版本
-        if [ -f "./artifacts/lang-macos/lang" ]; then
-          cp "./artifacts/lang-macos/lang" "./release/lang-macos"
-          chmod +x "./release/lang-macos"
-        elif [ -f "./artifacts/lang-macos/bin/lang" ]; then
-          cp "./artifacts/lang-macos/bin/lang" "./release/lang-macos"
-          chmod +x "./release/lang-macos"
-        fi
-        
-        # 列出所有文件用于调试
-        echo "Release files:"
-        ls -la ./release/
-
-    - name: Create Release
-      id: create_release
-      uses: actions/create-release@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ steps.version.outputs.tag }}
-        release_name: Lang Compiler ${{ steps.version.outputs.version }}
-        body: |
-          ## Lang Compiler ${{ steps.version.outputs.version }}
-          
-          自动构建发布版本
-          
-          ### 更改内容
-          - 自动构建的发行版
-          - 支持多平台：Linux、Windows、macOS
-          
-          ### 下载
-          - **Linux**: lang-linux
-          - **Windows**: lang-windows.exe
-          - **macOS**: lang-macos
-        draft: false
-        prerelease: false
-
-    - name: Upload Linux Release Asset
-      if: hashFiles('./release/lang-linux') != ''
-      uses: actions/upload-release-asset@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./release/lang-linux
-        asset_name: lang-linux
-        asset_content_type: application/octet-stream
-
-    - name: Upload Windows Release Asset
-      if: hashFiles('./release/lang-windows.exe') != ''
-      uses: actions/upload-release-asset@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./release/lang-windows.exe
-        asset_name: lang-windows.exe
-        asset_content_type: application/octet-stream
-
-    - name: Upload macOS Release Asset
-      if: hashFiles('./release/lang-macos') != ''
-      uses: actions/upload-release-asset@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./release/lang-macos
-        asset_name: lang-macos
-        asset_content_type: application/octet-stream
