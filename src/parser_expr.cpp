@@ -1,8 +1,29 @@
 #include "parser.h"
+#include <cmath>
+#include <cstdlib>
 #include <limits>
 
 namespace lang
 {
+
+namespace
+{
+double parseFloatingLiteral(const std::string &text, int line)
+{
+    const char *begin = text.c_str();
+    char *end = nullptr;
+    double value = std::strtod(begin, &end);
+    bool hasNonZeroDigit = text.find_first_not_of("0.") != std::string::npos;
+
+    if (end != begin + text.size() || !std::isfinite(value) ||
+        (value == 0.0 && hasNonZeroDigit))
+    {
+        throw std::runtime_error("Parse error (line " + std::to_string(line) +
+                                 "): floating-point literal out of range: " + text);
+    }
+    return value;
+}
+}
 
 ExprPtr Parser::parseExpr()
 {
@@ -156,16 +177,8 @@ ExprPtr Parser::parsePrimary()
         // 检查是否包含小数点来判断是整数还是浮点数
         if (text.find('.') != std::string::npos)
         {
-            try
-            {
-                double value = std::stod(text);
-                expr = std::make_unique<LiteralExpr>(value, line);
-            }
-            catch (const std::exception &)
-            {
-                throw std::runtime_error("Parse error (line " + std::to_string(line) +
-                                         "): floating-point literal out of range: " + text);
-            }
+            double value = parseFloatingLiteral(text, line);
+            expr = std::make_unique<LiteralExpr>(value, line);
         }
         else
         {
