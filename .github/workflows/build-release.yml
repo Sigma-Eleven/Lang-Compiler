@@ -18,12 +18,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-2022, macos-latest]
         include:
           - os: ubuntu-latest
             artifact_name: lang-linux
             executable_extension: ""
-          - os: windows-latest
+          - os: windows-2022
             artifact_name: lang-windows
             executable_extension: ".exe"
           - os: macos-latest
@@ -42,11 +42,11 @@ jobs:
         cmake-version: '3.25'
 
     - name: Setup build tools (Windows)
-      if: matrix.os == 'windows-latest'
+      if: matrix.os == 'windows-2022'
       uses: microsoft/setup-msbuild@v2
       
     - name: Setup Visual Studio environment (Windows)
-      if: matrix.os == 'windows-latest'
+      if: matrix.os == 'windows-2022'
       uses: ilammy/msvc-dev-cmd@v1
 
     - name: Install dependencies (Ubuntu)
@@ -72,12 +72,12 @@ jobs:
         python -c "import math, sys; print('Python executable:', sys.executable); assert sys.version_info[:2] == (3, 13), sys.version; assert callable(getattr(math, 'fma', None)), 'math.fma is required'"
 
     - name: Configure CMake (Windows)
-      if: matrix.os == 'windows-latest'
+      if: matrix.os == 'windows-2022'
       run: |
         cmake -B ${{github.workspace}}/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DPython3_EXECUTABLE="${{ steps.setup-python.outputs.python-path }}"
         
     - name: Configure CMake (Unix)
-      if: matrix.os != 'windows-latest'
+      if: matrix.os != 'windows-2022'
       run: |
         cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DPython3_EXECUTABLE="${{ steps.setup-python.outputs.python-path }}"
 
@@ -96,21 +96,21 @@ jobs:
         ctest --test-dir "${{ github.workspace }}/build" -C "${{ env.BUILD_TYPE }}" --output-on-failure
 
     - name: Run full Python test suite (Windows)
-      if: matrix.os == 'windows-latest'
+      if: matrix.os == 'windows-2022'
       env:
         PYTHONDONTWRITEBYTECODE: "1"
       run: |
         python -B tests/run_tests.py --exe "${{ github.workspace }}/build/bin/Release/lang.exe"
 
     - name: Run full Python test suite (Unix)
-      if: matrix.os != 'windows-latest'
+      if: matrix.os != 'windows-2022'
       env:
         PYTHONDONTWRITEBYTECODE: "1"
       run: |
         python -B tests/run_tests.py --exe "${{ github.workspace }}/build/bin/lang"
 
     - name: Upload Unix artifacts
-      if: matrix.os != 'windows-latest'
+      if: matrix.os != 'windows-2022'
       uses: actions/upload-artifact@v4
       with:
         name: ${{ matrix.artifact_name }}
@@ -119,7 +119,7 @@ jobs:
           build/*${{ matrix.executable_extension }}
 
     - name: Upload Windows artifacts
-      if: matrix.os == 'windows-latest'
+      if: matrix.os == 'windows-2022'
       uses: actions/upload-artifact@v4
       with:
         name: lang-windows
