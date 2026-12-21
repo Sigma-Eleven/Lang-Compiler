@@ -102,6 +102,15 @@ add_library(cfront_tac_types STATIC
 target_include_directories(cfront_tac_types PUBLIC include)
 target_link_libraries(cfront_tac_types PUBLIC cfront_semantic)
 
+add_library(cfront_tac_generator STATIC
+    src/cfront/tac_generator.cpp
+    src/cfront/tac_generator_function.cpp
+    src/cfront/tac_generator_internal.hpp
+    include/cfront/tac_generator.hpp
+)
+target_include_directories(cfront_tac_generator PUBLIC include)
+target_link_libraries(cfront_tac_generator PUBLIC cfront_tac_types)
+
 set_target_properties(lang PROPERTIES
     OUTPUT_NAME "lang"
     DEBUG_POSTFIX "_d"
@@ -181,6 +190,13 @@ if(BUILD_TESTING)
     add_executable(cfront_tac_types_tests tests/cfront_tac_types_tests.cpp)
     target_link_libraries(cfront_tac_types_tests PRIVATE cfront_tac_types)
     set_target_properties(cfront_tac_types_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    add_executable(cfront_tac_generator_tests tests/cfront_tac_generator_tests.cpp)
+    target_include_directories(cfront_tac_generator_tests PRIVATE src/cfront)
+    target_link_libraries(cfront_tac_generator_tests PRIVATE cfront_tac_generator)
+    set_target_properties(cfront_tac_generator_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
 
