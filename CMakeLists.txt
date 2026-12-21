@@ -95,6 +95,13 @@ add_library(cfront_semantic STATIC
 target_include_directories(cfront_semantic PUBLIC include)
 target_link_libraries(cfront_semantic PUBLIC cfront_ast_parser)
 
+add_library(cfront_tac_types STATIC
+    src/cfront/tac_types.cpp
+    include/cfront/tac_types.hpp
+)
+target_include_directories(cfront_tac_types PUBLIC include)
+target_link_libraries(cfront_tac_types PUBLIC cfront_semantic)
+
 set_target_properties(lang PROPERTIES
     OUTPUT_NAME "lang"
     DEBUG_POSTFIX "_d"
@@ -168,6 +175,12 @@ if(BUILD_TESTING)
     add_executable(cfront_semantic_tests tests/cfront_semantic_tests.cpp)
     target_link_libraries(cfront_semantic_tests PRIVATE cfront_semantic)
     set_target_properties(cfront_semantic_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    add_executable(cfront_tac_types_tests tests/cfront_tac_types_tests.cpp)
+    target_link_libraries(cfront_tac_types_tests PRIVATE cfront_tac_types)
+    set_target_properties(cfront_tac_types_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
 
