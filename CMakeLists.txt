@@ -232,6 +232,15 @@ if(BUILD_TESTING)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
 
+    add_executable(cfront_tac_array_tests tests/cfront_tac_array_tests.cpp)
+    target_include_directories(cfront_tac_array_tests PRIVATE src/cfront)
+    target_link_libraries(cfront_tac_array_tests PRIVATE cfront_tac_generator)
+    set_target_properties(cfront_tac_array_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+    add_test(NAME test_cfront_tac_array COMMAND $<TARGET_FILE:cfront_tac_array_tests>)
+    set_tests_properties(test_cfront_tac_array PROPERTIES TIMEOUT 30)
+
     add_executable(cfront_tac_expression_tests tests/cfront_tac_expression_tests.cpp)
     target_include_directories(cfront_tac_expression_tests PRIVATE src/cfront)
     target_link_libraries(cfront_tac_expression_tests PRIVATE cfront_tac_generator)

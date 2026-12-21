@@ -327,25 +327,34 @@ void testGlobalMetadataAndInitializers()
               "global Symbol metadata order or kind mismatch");
 
     const auto integerAt = [&](std::size_t index) -> std::int64_t {
-        check(std::holds_alternative<IntConstant>(
-                  program.globals[index].initializer),
+        const TacGlobalInitializer &initializer =
+            program.globals[index].initializer;
+        check(std::holds_alternative<TacConstant>(initializer) &&
+                  std::holds_alternative<IntConstant>(
+                      std::get<TacConstant>(initializer)),
               "expected integer global initializer");
         return std::get<IntConstant>(
-            program.globals[index].initializer).value;
+            std::get<TacConstant>(initializer)).value;
     };
     const auto charAt = [&](std::size_t index) -> std::uint8_t {
-        check(std::holds_alternative<CharConstant>(
-                  program.globals[index].initializer),
+        const TacGlobalInitializer &initializer =
+            program.globals[index].initializer;
+        check(std::holds_alternative<TacConstant>(initializer) &&
+                  std::holds_alternative<CharConstant>(
+                      std::get<TacConstant>(initializer)),
               "expected char global initializer");
         return std::get<CharConstant>(
-            program.globals[index].initializer).value;
+            std::get<TacConstant>(initializer)).value;
     };
     const auto floatBitsAt = [&](std::size_t index) -> std::uint64_t {
-        check(std::holds_alternative<FloatConstant>(
-                  program.globals[index].initializer),
+        const TacGlobalInitializer &initializer =
+            program.globals[index].initializer;
+        check(std::holds_alternative<TacConstant>(initializer) &&
+                  std::holds_alternative<FloatConstant>(
+                      std::get<TacConstant>(initializer)),
               "expected float global initializer");
         return std::get<FloatConstant>(
-            program.globals[index].initializer).binary64Bits;
+            std::get<TacConstant>(initializer)).binary64Bits;
     };
 
     check(integerAt(0) == 0, "int zero initialization mismatch");

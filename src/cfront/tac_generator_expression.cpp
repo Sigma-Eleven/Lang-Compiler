@@ -29,6 +29,7 @@ bool toTacType(SemanticType source, TacType &target) noexcept
         target = TacType::CHAR;
         return true;
     case SemanticTypeKind::VOID:
+    case SemanticTypeKind::ARRAY:
     case SemanticTypeKind::ERROR:
         return false;
     }
@@ -412,6 +413,9 @@ LoweredExpression ExpressionLowerer::lowerRaw(
     if (const auto *call =
             dynamic_cast<const CallExpression *>(&expression))
         return lowerCall(*call, info);
+    if (const auto *subscript =
+            dynamic_cast<const SubscriptExpression *>(&expression))
+        return lowerSubscript(*subscript, info);
 
     context_.report(
         "E_TAC_INVALID_AST",
@@ -509,6 +513,14 @@ LoweredExpression ExpressionLowerer::lowerIdentifier(
             identifier.span);
         return fail();
     }
+    if (isArrayType(symbol->type))
+    {
+        context_.report(
+            "E_TAC_SYMBOL_TYPE_MISMATCH",
+            "array symbol cannot be lowered as a scalar identifier",
+            identifier.span);
+        return fail();
+    }
 
     TacType type = TacType::INT;
     if (!toTacType(symbol->type, type))
@@ -521,6 +533,74 @@ LoweredExpression ExpressionLowerer::lowerIdentifier(
     }
     return LoweredExpression{
         true, TacOperand{type, SymbolRef{symbol->id}}};
+}
+
+LoweredExpression ExpressionLowerer::lowerSubscript(
+    const SubscriptExpression &subscript,
+    const ExpressionInfo &info)
+{
+    if (!info.isLValue || !info.arrayAccess ||
+        !subscript.index)
+    {
+        context_.report(
+            "E_TAC_INVALID_EXPRESSION_INFO",
+            "subscript expression is missing array access metadata",
+            subscript.span);
+        return fail();
+    }
+
+    const Symbol *arraySymbol = nullptr;
+    if (!context_.findSymbol(
+            info.arrayAccess->arraySymbol, arraySymbol, subscript.span))
+        return fail();
+    if ((arraySymbol->kind != SymbolKind::GLOBAL_VARIABLE &&
+         arraySymbol->kind != SymbolKind::LOCAL_VARIABLE) ||
+        !isArrayType(arraySymbol->type) ||
+        arrayLength(arraySymbol->type) < 1U ||
+        arrayLength(arraySymbol->type) > 65536U)
+    {
+        context_.report(
+            "E_TAC_SYMBOL_KIND_MISMATCH",
+            "subscript does not reference a valid array symbol",
+            subscript.span);
+        return fail();
+    }
+
+    TacType elementType = TacType::INT;
+    if (!toTacType(arrayElementType(arraySymbol->type), elementType) ||
+        info.type != arrayElementType(arraySymbol->type))
+    {
+        context_.report(
+            "E_TAC_INVALID_EXPRESSION_INFO",
+            "subscript element type metadata is inconsistent",
+            subscript.span);
+        return fail();
+    }
+
+    LoweredExpression index = lower(*subscript.index);
+    if (!index.succeeded)
+        return index;
+    if (!index.value || index.value->type != TacType::INT)
+    {
+        context_.report(
+            "E_TAC_INVALID_EXPRESSION_INFO",
+            "array subscript is not a converted int operand",
+            subscript.index->span);
+        return fail();
+    }
+
+    TempId resultId = 0;
+    if (!allocateTemp(resultId, subscript.span))
+        return fail();
+    if (!appendInstruction(
+            ArrayLoadInstruction{
+                resultId, elementType, arraySymbol->id,
+                *index.value, subscript.span},
+            subscript.span))
+        return fail();
+
+    return LoweredExpression{
+        true, tempOperand(resultId, elementType)};
 }
 
 LoweredExpression ExpressionLowerer::lowerUnary(
@@ -782,7 +862,120 @@ LoweredExpression ExpressionLowerer::lowerAssignment(
 
     const ExpressionInfo &targetInfo =
         context_.model_.expressionInfo(*assignment.target);
-    if (!targetInfo.isLValue || !targetInfo.referencedSymbol)
+    if (!targetInfo.isLValue)
+    {
+        context_.report(
+            "E_TAC_INVALID_EXPRESSION_INFO",
+            "assignment target is not a modifiable lvalue",
+            assignment.target->span);
+        return fail();
+    }
+
+    if (targetInfo.arrayAccess)
+    {
+        const auto *subscript =
+            dynamic_cast<const SubscriptExpression *>(assignment.target.get());
+        if (subscript == nullptr || !subscript->index)
+        {
+            context_.report(
+                "E_TAC_INVALID_AST",
+                "array assignment target is not a subscript expression",
+                assignment.target->span);
+            return fail();
+        }
+
+        const Symbol *arraySymbol = nullptr;
+        if (!context_.findSymbol(
+                targetInfo.arrayAccess->arraySymbol,
+                arraySymbol, assignment.target->span))
+            return fail();
+        if ((arraySymbol->kind != SymbolKind::GLOBAL_VARIABLE &&
+             arraySymbol->kind != SymbolKind::LOCAL_VARIABLE) ||
+            !isArrayType(arraySymbol->type) ||
+            arrayLength(arraySymbol->type) < 1U ||
+            arrayLength(arraySymbol->type) > 65536U)
+        {
+            context_.report(
+                "E_TAC_SYMBOL_KIND_MISMATCH",
+                "array assignment target does not reference a valid array",
+                assignment.target->span);
+            return fail();
+        }
+
+        TacType elementType = TacType::INT;
+        if (!toTacType(
+                arrayElementType(arraySymbol->type), elementType) ||
+            targetInfo.type != arrayElementType(arraySymbol->type) ||
+            info.type != arrayElementType(arraySymbol->type))
+        {
+            context_.report(
+                "E_TAC_INVALID_EXPRESSION_INFO",
+                "array assignment element type metadata is inconsistent",
+                assignment.span);
+            return fail();
+        }
+
+        LoweredExpression index = lower(*subscript->index);
+        if (!index.succeeded)
+            return index;
+        if (!index.value || index.value->type != TacType::INT)
+        {
+            context_.report(
+                "E_TAC_INVALID_EXPRESSION_INFO",
+                "array assignment index is not a converted int operand",
+                subscript->index->span);
+            return fail();
+        }
+
+        TacOperand stableIndex = *index.value;
+        if (std::holds_alternative<SymbolRef>(stableIndex.storage))
+        {
+            if (!snapshotSymbol(
+                    stableIndex, subscript->index->span, stableIndex))
+                return fail();
+        }
+
+        LoweredExpression value = lower(*assignment.value);
+        if (!value.succeeded)
+            return value;
+        if (!value.value)
+        {
+            context_.report(
+                "E_TAC_INVALID_EXPRESSION_INFO",
+                "array assignment RHS has no value",
+                assignment.value->span);
+            return fail();
+        }
+        if (value.value->type != elementType)
+        {
+            context_.report(
+                "E_TAC_INVALID_EXPRESSION_INFO",
+                "converted array assignment RHS type does not match element",
+                assignment.value->span);
+            return fail();
+        }
+
+        TempId resultId = 0;
+        if (!allocateTemp(resultId, assignment.span))
+            return fail();
+        if (!appendInstruction(
+                ArrayStoreInstruction{
+                    arraySymbol->id, stableIndex, *value.value,
+                    assignment.span},
+                assignment.span))
+            return fail();
+        if (!appendInstruction(
+                AssignInstruction{
+                    TacTarget{elementType, TempRef{resultId}},
+                    *value.value, assignment.span},
+                assignment.span))
+            return fail();
+
+        return LoweredExpression{
+            true, tempOperand(resultId, elementType)};
+    }
+
+    if (!targetInfo.referencedSymbol)
     {
         context_.report(
             "E_TAC_INVALID_EXPRESSION_INFO",

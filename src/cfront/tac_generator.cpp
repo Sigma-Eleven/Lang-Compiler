@@ -42,6 +42,7 @@ bool toTacType(SemanticType source, bool allowVoid, TacType &target) noexcept
             return false;
         target = TacType::VOID;
         return true;
+    case SemanticTypeKind::ARRAY:
     case SemanticTypeKind::ERROR:
         return false;
     }
@@ -173,7 +174,47 @@ void GenerationContext::buildSymbols()
         TacType type = TacType::INT;
         const bool function =
             symbol.kind == SymbolKind::FUNCTION;
-        if (!toTacType(symbol.type, function, type))
+        std::optional<std::uint32_t> mappedArrayLength;
+        if (isArrayType(symbol.type))
+        {
+            if (function || symbol.kind == SymbolKind::PARAMETER)
+            {
+                report("E_TAC_INVALID_SYMBOL_METADATA",
+                       "function or parameter symbol '" + symbol.name +
+                           "' cannot carry an array type",
+                       symbol.declarationSpan);
+                valid = false;
+            }
+            const SemanticType elementType =
+                arrayElementType(symbol.type);
+            if (!toTacType(elementType, false, type))
+            {
+                report("E_TAC_INVALID_SYMBOL_TYPE",
+                       "array symbol '" + symbol.name +
+                           "' has illegal element type " +
+                           semanticTypeKindName(elementType.kind),
+                       symbol.declarationSpan);
+                valid = false;
+            }
+            else
+            {
+                const std::uint32_t sourceLength =
+                    arrayLength(symbol.type);
+                if (sourceLength < 1U || sourceLength > 65536U)
+                {
+                    report("E_TAC_INVALID_SYMBOL_METADATA",
+                           "array symbol '" + symbol.name +
+                               "' has invalid array length",
+                           symbol.declarationSpan);
+                    valid = false;
+                }
+                else
+                {
+                    mappedArrayLength = sourceLength;
+                }
+            }
+        }
+        else if (!toTacType(symbol.type, function, type))
         {
             report("E_TAC_INVALID_SYMBOL_TYPE",
                    "symbol '" + symbol.name + "' has illegal type " +
@@ -270,6 +311,7 @@ void GenerationContext::buildSymbols()
         info.ownerFunction = symbol.ownerFunction;
         info.parameterTypes = std::move(parameterTypes);
         info.hasDefinition = symbol.hasDefinition;
+        info.arrayLength = mappedArrayLength;
         program_.symbols.push_back(std::move(info));
     }
 }
@@ -332,6 +374,33 @@ void GenerationContext::buildGlobals()
             continue;
         }
 
+        if (isArrayType(symbol->type))
+        {
+            TacType elementType = TacType::INT;
+            const std::uint32_t length = arrayLength(symbol->type);
+            if (!toTacType(
+                    arrayElementType(symbol->type), false, elementType) ||
+                length < 1U || length > 65536U)
+            {
+                report("E_TAC_INVALID_SYMBOL_TYPE",
+                       "global array '" + symbol->name +
+                           "' has invalid element type or length",
+                       symbol->declarationSpan);
+                continue;
+            }
+            if (variable->initializer)
+            {
+                report("E_TAC_INVALID_GLOBAL_INITIALIZER",
+                       "global array '" + variable->name +
+                           "' cannot have an explicit initializer",
+                       variable->initializer->span);
+                continue;
+            }
+            program_.globals.push_back(
+                TacGlobal{*symbolId, ArrayZeroInitializer{}});
+            continue;
+        }
+
         TacType targetType = TacType::INT;
         if (!toTacType(symbol->type, false, targetType))
         {
@@ -375,7 +444,9 @@ void GenerationContext::buildGlobals()
 
         if (initializerValid)
             program_.globals.push_back(
-                TacGlobal{*symbolId, std::move(initializer)});
+                TacGlobal{
+                    *symbolId,
+                    TacConstant{std::move(initializer)}});
     }
 
     for (const Symbol &symbol : model_.symbolTable().symbols())
@@ -973,7 +1044,15 @@ void GenerationContext::buildFunctions()
                 continue;
 
             TacType localType = TacType::INT;
-            if (!toTacType(symbol.type, false, localType))
+            const bool validLocalType =
+                isArrayType(symbol.type)
+                    ? (arrayLength(symbol.type) >= 1U &&
+                       arrayLength(symbol.type) <= 65536U &&
+                       toTacType(
+                           arrayElementType(symbol.type),
+                           false, localType))
+                    : toTacType(symbol.type, false, localType);
+            if (!validLocalType)
             {
                 report("E_TAC_INVALID_SYMBOL_TYPE",
                        "local variable '" + symbol.name +

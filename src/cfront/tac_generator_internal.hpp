@@ -227,6 +227,9 @@ private:
         const CastExpression &cast, const ExpressionInfo &info);
     LoweredExpression lowerCall(
         const CallExpression &call, const ExpressionInfo &info);
+    LoweredExpression lowerSubscript(
+        const SubscriptExpression &subscript,
+        const ExpressionInfo &info);
     LoweredExpression lowerLogical(
         const BinaryExpression &binary, const ExpressionInfo &info);
 

@@ -135,7 +135,7 @@ void testOperandsAndTargets()
 
 void testAllInstructionAlternatives()
 {
-    static_assert(std::variant_size_v<TacInstruction> == 9);
+    static_assert(std::variant_size_v<TacInstruction> == 12);
     static_assert(std::is_same_v<
                   decltype(CallInstruction{}.arguments),
                   std::vector<TempRef>>);
@@ -163,12 +163,18 @@ void testAllInstructionAlternatives()
     const BranchInstruction branch{cond, 6, 8, location};
     const ReturnInstruction returned{
         TacOperand{TacType::INT, intB.storage}, location};
+    const ArrayZeroInstruction arrayZero{14, location};
+    const ArrayLoadInstruction arrayLoad{
+        5, TacType::INT, 14, intB, location};
+    const ArrayStoreInstruction arrayStore{
+        14, intB, intA, location};
 
     const std::vector<TacInstruction> instructions{
-        assign, unary, binary, compare, cast, call, jump, branch, returned
+        assign, unary, binary, compare, cast, call, jump, branch, returned,
+        arrayZero, arrayLoad, arrayStore
     };
-    check(instructions.size() == 9, "instruction vector size mismatch");
-    for (std::size_t i = 0; i < 9; ++i)
+    check(instructions.size() == 12, "instruction vector size mismatch");
+    for (std::size_t i = 0; i < 12; ++i)
         check(instructions[i].index() == i,
               "instruction variant alternative mismatch");
 
@@ -214,6 +220,22 @@ void testAllInstructionAlternatives()
               std::get<ReturnInstruction>(instructions[8]).value.has_value(),
           "terminator fields mismatch");
 
+    const ArrayZeroInstruction &builtZero =
+        std::get<ArrayZeroInstruction>(instructions[9]);
+    const ArrayLoadInstruction &builtLoad =
+        std::get<ArrayLoadInstruction>(instructions[10]);
+    const ArrayStoreInstruction &builtStore =
+        std::get<ArrayStoreInstruction>(instructions[11]);
+    check(builtZero.array == 14 &&
+              builtLoad.result == 5 &&
+              builtLoad.resultType == TacType::INT &&
+              builtLoad.array == 14 &&
+              builtLoad.index.type == TacType::INT &&
+              builtStore.array == 14 &&
+              builtStore.index.type == TacType::INT &&
+              builtStore.value.type == TacType::INT,
+          "array instruction fields mismatch");
+
     check(!isTerminator(instructions[0]) &&
               !isTerminator(instructions[1]) &&
               !isTerminator(instructions[2]) &&
@@ -222,7 +244,10 @@ void testAllInstructionAlternatives()
               !isTerminator(instructions[5]) &&
               isTerminator(instructions[6]) &&
               isTerminator(instructions[7]) &&
-              isTerminator(instructions[8]),
+              isTerminator(instructions[8]) &&
+              !isTerminator(instructions[9]) &&
+              !isTerminator(instructions[10]) &&
+              !isTerminator(instructions[11]),
           "terminator classification mismatch");
 }
 
@@ -242,7 +267,14 @@ void testProgramStructures()
     functionSymbol.type = TacType::INT;
     functionSymbol.hasDefinition = true;
 
-    TacGlobal global{1, IntConstant{5}};
+    TacGlobal global{1, TacConstant{IntConstant{5}}};
+    TacSymbolInfo arraySymbol;
+    arraySymbol.id = 3;
+    arraySymbol.sourceName = "values";
+    arraySymbol.kind = SymbolKind::GLOBAL_VARIABLE;
+    arraySymbol.type = TacType::INT;
+    arraySymbol.arrayLength = 4;
+    TacGlobal arrayGlobal{3, ArrayZeroInitializer{}};
     TacFunction function;
     function.symbol = 2;
     function.sourceName = "main";
@@ -254,12 +286,18 @@ void testProgramStructures()
                TacType::INT, TacConstant{IntConstant{0}}}, span(10, 1, 11)}}});
 
     TacProgram program;
-    program.symbols = {globalSymbol, functionSymbol};
-    program.globals = {global};
+    program.symbols = {globalSymbol, functionSymbol, arraySymbol};
+    program.globals = {global, arrayGlobal};
     program.functions = {function};
-    check(program.symbols.size() == 2 &&
-              program.globals.size() == 1 &&
+    check(program.symbols.size() == 3 &&
+              program.globals.size() == 2 &&
               program.functions.size() == 1 &&
+              !globalSymbol.arrayLength &&
+              arraySymbol.arrayLength == 4U &&
+              std::holds_alternative<TacConstant>(
+                  global.initializer) &&
+              std::holds_alternative<ArrayZeroInitializer>(
+                  arrayGlobal.initializer) &&
               program.functions[0].entryBlock == 0 &&
               program.functions[0].tempCount == 1 &&
               program.functions[0].blocks[0].instructions.size() == 1 &&

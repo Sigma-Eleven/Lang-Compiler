@@ -448,8 +448,10 @@ void testSymbolAndProgramNegatives()
         TacProgram program = generateProgram(
             "int g;\n");
         std::get<IntConstant>(
-            program.globals[0].initializer).value = 1;
-        program.globals[0].initializer = FloatConstant{0};
+            std::get<TacConstant>(
+                program.globals[0].initializer)).value = 1;
+        program.globals[0].initializer =
+            TacConstant{FloatConstant{0}};
         requireInvalid(
             program, "E_IR_GLOBAL_INITIALIZER_TYPE",
             "global initializer type");

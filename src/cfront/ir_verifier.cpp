@@ -355,6 +355,13 @@ void collectInstructionUsesAndDefinitions(
         if (returned->value)
             addOperandUse(*returned->value);
     }
+    else if (
+        std::holds_alternative<ArrayZeroInstruction>(instruction) ||
+        std::holds_alternative<ArrayLoadInstruction>(instruction) ||
+        std::holds_alternative<ArrayStoreInstruction>(instruction))
+    {
+        return;
+    }
 }
 
 class ProgramVerifier
@@ -570,9 +577,12 @@ private:
                            " has multiple TacGlobal entries");
                 continue;
             }
+            const TacConstant *initializer =
+                std::get_if<TacConstant>(&global.initializer);
             if (!scalarTacType(symbol->type) ||
+                initializer == nullptr ||
                 !constantMatchesType(
-                    global.initializer, symbol->type))
+                    *initializer, symbol->type))
             {
                 report("E_IR_GLOBAL_INITIALIZER_TYPE",
                        "global symbol " +
@@ -1000,6 +1010,16 @@ private:
                             blockIndex, instructionIndex,
                             &instruction);
                     }
+                }
+                else if (
+                    std::holds_alternative<ArrayZeroInstruction>(
+                        instruction) ||
+                    std::holds_alternative<ArrayLoadInstruction>(
+                        instruction) ||
+                    std::holds_alternative<ArrayStoreInstruction>(
+                        instruction))
+                {
+                    continue;
                 }
             }
         }
@@ -1483,6 +1503,18 @@ private:
 
         if (std::holds_alternative<JumpInstruction>(instruction))
             return;
+
+        if (std::holds_alternative<ArrayZeroInstruction>(instruction) ||
+            std::holds_alternative<ArrayLoadInstruction>(instruction) ||
+            std::holds_alternative<ArrayStoreInstruction>(instruction))
+        {
+            report("E_IR_INVALID_INSTRUCTION",
+                   "array instruction verification is not part of the "
+                   "pre-6E verifier",
+                   instructionSpan(instruction), &function,
+                   blockIndex, instructionIndex);
+            return;
+        }
 
         report("E_IR_INVALID_INSTRUCTION",
                "instruction variant is not supported",

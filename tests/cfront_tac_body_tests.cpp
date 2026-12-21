@@ -811,23 +811,35 @@ void testGlobalInitializersAndNoFunctionPrologue()
     check(program.globals.size() == 3,
           "global initializer metadata count mismatch");
     check(program.globals[0].symbol == giId &&
-              std::holds_alternative<IntConstant>(
+              std::holds_alternative<TacConstant>(
                   program.globals[0].initializer) &&
+              std::holds_alternative<IntConstant>(
+                  std::get<TacConstant>(
+                      program.globals[0].initializer)) &&
               std::get<IntConstant>(
-                  program.globals[0].initializer).value == 0,
+                  std::get<TacConstant>(
+                      program.globals[0].initializer)).value == 0,
           "global int zero initializer mismatch");
     check(program.globals[1].symbol == gfId &&
-              std::holds_alternative<FloatConstant>(
+              std::holds_alternative<TacConstant>(
                   program.globals[1].initializer) &&
+              std::holds_alternative<FloatConstant>(
+                  std::get<TacConstant>(
+                      program.globals[1].initializer)) &&
               std::get<FloatConstant>(
-                  program.globals[1].initializer).binary64Bits ==
+                  std::get<TacConstant>(
+                      program.globals[1].initializer)).binary64Bits ==
                   bitsOf(1.5),
           "global explicit float initializer mismatch");
     check(program.globals[2].symbol == gcId &&
-              std::holds_alternative<CharConstant>(
+              std::holds_alternative<TacConstant>(
                   program.globals[2].initializer) &&
+              std::holds_alternative<CharConstant>(
+                  std::get<TacConstant>(
+                      program.globals[2].initializer)) &&
               std::get<CharConstant>(
-                  program.globals[2].initializer).value == 65,
+                  std::get<TacConstant>(
+                      program.globals[2].initializer)).value == 65,
           "global explicit char initializer mismatch");
 
     const TacFunction &function =

@@ -78,6 +78,15 @@ std::string printConstant(const TacConstant &constant)
     return {};
 }
 
+std::string printGlobalInitializer(
+    const TacGlobalInitializer &initializer)
+{
+    if (const auto *constant =
+            std::get_if<TacConstant>(&initializer))
+        return printConstant(*constant);
+    return {};
+}
+
 std::string printSymbol(SymbolId id)
 {
     return "s" + unsignedDecimal(id);
@@ -276,7 +285,7 @@ std::string TacPrinter::print(
         result += " : ";
         result += tacTypeName(symbol->type);
         result += " = ";
-        result += printConstant(global.initializer);
+        result += printGlobalInitializer(global.initializer);
         result += '\n';
     }
 

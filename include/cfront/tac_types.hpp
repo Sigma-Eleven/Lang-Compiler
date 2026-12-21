@@ -47,6 +47,13 @@ using TacConstant = std::variant<IntConstant, FloatConstant, CharConstant>;
 FloatConstant floatConstantFromDouble(double value) noexcept;
 double floatConstantToDouble(FloatConstant value) noexcept;
 
+struct ArrayZeroInitializer
+{
+};
+
+using TacGlobalInitializer =
+    std::variant<TacConstant, ArrayZeroInitializer>;
+
 struct SymbolRef
 {
     SymbolId id = 0;
@@ -76,7 +83,7 @@ struct TacTarget
 struct TacGlobal
 {
     SymbolId symbol = 0;
-    TacConstant initializer = IntConstant{};
+    TacGlobalInitializer initializer = TacConstant{IntConstant{}};
 };
 
 struct TacSymbolInfo
@@ -88,6 +95,7 @@ struct TacSymbolInfo
     std::optional<SymbolId> ownerFunction;
     std::vector<TacType> parameterTypes;
     bool hasDefinition = false;
+    std::optional<std::uint32_t> arrayLength;
 };
 
 struct TacParameter
@@ -216,6 +224,29 @@ struct ReturnInstruction
     SourceSpan span;
 };
 
+struct ArrayZeroInstruction
+{
+    SymbolId array = 0;
+    SourceSpan span;
+};
+
+struct ArrayLoadInstruction
+{
+    TempId result = 0;
+    TacType resultType = TacType::INT;
+    SymbolId array = 0;
+    TacOperand index;
+    SourceSpan span;
+};
+
+struct ArrayStoreInstruction
+{
+    SymbolId array = 0;
+    TacOperand index;
+    TacOperand value;
+    SourceSpan span;
+};
+
 using TacInstruction = std::variant<
     AssignInstruction,
     UnaryInstruction,
@@ -225,7 +256,10 @@ using TacInstruction = std::variant<
     CallInstruction,
     JumpInstruction,
     BranchInstruction,
-    ReturnInstruction>;
+    ReturnInstruction,
+    ArrayZeroInstruction,
+    ArrayLoadInstruction,
+    ArrayStoreInstruction>;
 
 bool isTerminator(const TacInstruction &instruction) noexcept;
 

@@ -28,6 +28,7 @@ bool toTacType(SemanticType source, TacType &target) noexcept
         target = TacType::CHAR;
         return true;
     case SemanticTypeKind::VOID:
+    case SemanticTypeKind::ARRAY:
     case SemanticTypeKind::ERROR:
         return false;
     }
@@ -393,6 +394,34 @@ bool FunctionBodyLowerer::lowerLocalDeclaration(
             "local declaration does not map to a local owned by this function",
             declaration.nameSpan);
         return fail();
+    }
+
+    if (isArrayType(symbol->type))
+    {
+        TacType elementType = TacType::INT;
+        if (!toTacType(
+                arrayElementType(symbol->type), elementType) ||
+            arrayLength(symbol->type) < 1U ||
+            arrayLength(symbol->type) > 65536U)
+        {
+            context_.report(
+                "E_TAC_INVALID_SYMBOL_TYPE",
+                "local array '" + symbol->name +
+                    "' has invalid element type or length",
+                declaration.nameSpan);
+            return fail();
+        }
+        if (declaration.initializer)
+        {
+            context_.report(
+                "E_TAC_INVALID_AST",
+                "local array declaration must not carry an initializer",
+                declaration.initializer->span);
+            return fail();
+        }
+        return appendInstruction(
+            ArrayZeroInstruction{symbol->id, declaration.span},
+            declaration.span);
     }
 
     TacType type = TacType::INT;
