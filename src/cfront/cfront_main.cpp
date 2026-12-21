@@ -56,11 +56,12 @@ void printUsage(std::ostream &out)
         << "  int, float, char and void; globals; functions and parameters;\n"
         << "  local declarations; expressions, casts and calls; if/else;\n"
         << "  while, do-while and for; break, continue and return;\n"
-        << "  short-circuit && and ||.\n\n"
+        << "  short-circuit && and ||; one-dimensional fixed-size arrays.\n\n"
         << "Not supported:\n"
-        << "  Full ISO C, preprocessor/includes, pointers, arrays, structs,\n"
-        << "  unions, enums, strings, standard library linking, machine code,\n"
-        << "  TAC execution, and optimization.\n\n"
+        << "  Full ISO C, preprocessor/includes, pointers, multidimensional or\n"
+        << "  variable-length arrays, array parameters/returns, array initializers,\n"
+        << "  whole-array assignment, structs, unions, enums, strings, standard\n"
+        << "  library linking, machine code, TAC execution, and optimization.\n\n"
         << "Exit status:\n"
         << "  0  Success or --help\n"
         << "  1  Lexical, syntax, semantic, TAC generation, or verification error\n"
@@ -154,16 +155,6 @@ bool pathsAlias(
     const bool equivalent =
         std::filesystem::equivalent(input, output, error);
     return !error && equivalent;
-}
-
-bool hasErrors(const DiagnosticList &diagnostics)
-{
-    for (const Diagnostic &diagnostic : diagnostics)
-    {
-        if (diagnostic.severity == DiagnosticSeverity::Error)
-            return true;
-    }
-    return false;
 }
 
 void printDiagnostics(

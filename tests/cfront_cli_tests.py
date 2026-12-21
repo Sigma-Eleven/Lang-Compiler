@@ -91,6 +91,17 @@ def test_help(harness):
         require("Usage:" in result.stdout, result.stdout)
         require("-o, --output <file>" in result.stdout, result.stdout)
         require("Supported C subset:" in result.stdout, result.stdout)
+        supported = result.stdout.split(
+            "Supported C subset:", 1)[1].split("Not supported:", 1)[0]
+        unsupported = result.stdout.split(
+            "Not supported:", 1)[1].split("Exit status:", 1)[0]
+        require("one-dimensional fixed-size arrays" in supported, supported)
+        require("pointers, arrays," not in result.stdout, result.stdout)
+        require("multidimensional or" in unsupported, unsupported)
+        require("variable-length arrays" in unsupported, unsupported)
+        require("array parameters/returns" in unsupported, unsupported)
+        require("array initializers" in unsupported, unsupported)
+        require("whole-array assignment" in unsupported, unsupported)
         require("Full ISO C" in result.stdout, result.stdout)
         require("pointers" in result.stdout, result.stdout)
         require("machine code" in result.stdout, result.stdout)

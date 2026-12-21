@@ -68,18 +68,6 @@ bool zeroConstant(TacType type, TacConstant &initializer) noexcept
     return false;
 }
 
-const char *symbolKindNameForDiagnostic(SymbolKind kind) noexcept
-{
-    switch (kind)
-    {
-    case SymbolKind::GLOBAL_VARIABLE: return "global variable";
-    case SymbolKind::LOCAL_VARIABLE: return "local variable";
-    case SymbolKind::PARAMETER: return "parameter";
-    case SymbolKind::FUNCTION: return "function";
-    }
-    return "symbol";
-}
-
 }
 
 GenerationContext::GenerationContext(
@@ -282,8 +270,7 @@ void GenerationContext::buildSymbols()
                 if (!symbol.ownerFunction)
                 {
                     report("E_TAC_INVALID_SYMBOL_METADATA",
-                           std::string(symbolKindNameForDiagnostic(
-                                           symbol.kind)) +
+                           std::string(symbolKindName(symbol.kind)) +
                                " '" + symbol.name +
                                "' has no owner function",
                            symbol.declarationSpan);
