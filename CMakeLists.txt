@@ -170,7 +170,7 @@ install(FILES README.md LICENSE
 
 set(CPACK_PACKAGE_NAME "Lang")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Lang Compiler - Lightweight DSL Compiler and Interpreter")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Lang Compiler - Legacy DSL and CFront C Subset Compiler")
 set(CPACK_PACKAGE_VENDOR "Lang Compiler Project")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 include(CPack)
@@ -195,8 +195,8 @@ if(BUILD_TESTING)
     add_test(NAME test_value_state COMMAND $<TARGET_FILE:value_state_tests>)
     set_tests_properties(test_value_state PROPERTIES TIMEOUT 30)
 
-    # cfront component tests remain independent executables. Parser tests are
-    # registered with CTest so the array grammar is exercised in normal runs.
+    # cfront component tests remain independent executables. Selected suites
+    # are registered with CTest so normal runs exercise the full pipeline.
     add_executable(cfront_lexer_tests tests/cfront_lexer_tests.cpp)
     target_link_libraries(cfront_lexer_tests PRIVATE cfront_lexer)
     set_target_properties(cfront_lexer_tests PROPERTIES

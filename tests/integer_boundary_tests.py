@@ -10,7 +10,6 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from differential_tests import (  # noqa: E402
-    Outcome,
     _signature,
     _value_signature,
     compare_expression,

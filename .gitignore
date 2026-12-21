@@ -58,6 +58,9 @@ __pycache__/
 # Output folder
 output/
 
+# Local IDE configuration
+.vscode/
+
 # Script generated files
 scripts/*.gen
 

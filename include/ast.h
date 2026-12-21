@@ -80,7 +80,8 @@ struct BinaryExpr : Expr
     BinaryExpr(ExprPtr l, std::string o, ExprPtr r, int ln);
 };
 
-// Function call expressions 函数调用表达式(函数名 + 实参列表) TODO 这个似乎解释器还不支持
+// Function call expressions 函数调用表达式(函数名 + 实参列表)
+// Preserved in the legacy AST; the legacy interpreter and IR path reject it.
 struct CallExpr : Expr
 {
     ExprPtr callee;
@@ -88,7 +89,8 @@ struct CallExpr : Expr
     CallExpr(ExprPtr c, std::vector<ExprPtr> a, int l);
 };
 
-// Member access expressions 成员访问表达式(目标对象 + 成员名) TODO 这个似乎解释器还不支持
+// Member access expressions 成员访问表达式(目标对象 + 成员名)
+// Preserved in the legacy AST; the legacy interpreter and IR path reject it.
 struct AccessExpr : Expr
 {
     ExprPtr target;

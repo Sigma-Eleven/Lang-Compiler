@@ -210,7 +210,7 @@ Token Lexer::nextToken()
             get();
             return Token(TokenKind::EQ, "==", line);
         }
-        return Token(TokenKind::ASSIGN, "=", line); // TODO 这里有赋值符号的token
+        return Token(TokenKind::ASSIGN, "=", line);
     }
     if (c == '!')
     {
