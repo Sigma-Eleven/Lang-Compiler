@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -69,6 +70,38 @@ SourceSpan spanTo(const SourcePosition &start, const SourcePosition &end)
     return {start, end};
 }
 
+constexpr std::size_t kMaxExpressionNestingDepth = 96;
+constexpr std::size_t kMaxStatementNestingDepth = 512;
+
+class NestingGuard
+{
+public:
+    NestingGuard(std::size_t &depth, std::size_t limit) noexcept
+        : depth_(depth)
+    {
+        if (depth_ < limit)
+        {
+            ++depth_;
+            entered_ = true;
+        }
+    }
+
+    ~NestingGuard()
+    {
+        if (entered_)
+            --depth_;
+    }
+
+    NestingGuard(const NestingGuard &) = delete;
+    NestingGuard &operator=(const NestingGuard &) = delete;
+
+    bool entered() const noexcept { return entered_; }
+
+private:
+    std::size_t &depth_;
+    bool entered_ = false;
+};
+
 class ParserImpl
 {
 public:
@@ -111,6 +144,9 @@ private:
     const std::vector<Token> &tokens_;
     DiagnosticList &diagnostics_;
     std::size_t current_ = 0;
+    std::size_t expressionDepth_ = 0;
+    std::size_t statementDepth_ = 0;
+    bool depthLimitAborted_ = false;
 
     const Token &peek(std::size_t ahead = 0) const
     {
@@ -143,12 +179,30 @@ private:
 
     void report(const char *code, std::string message, const SourceSpan &span)
     {
+        if (depthLimitAborted_)
+            return;
+        if (std::string_view(code) == "E_PARSE_UNEXPECTED_EOF")
+        {
+            for (const Diagnostic &diagnostic : diagnostics_)
+            {
+                if (diagnostic.code == code &&
+                    diagnostic.message == message &&
+                    diagnostic.span.start.byteOffset ==
+                        span.start.byteOffset &&
+                    diagnostic.span.end.byteOffset == span.end.byteOffset)
+                {
+                    return;
+                }
+            }
+        }
         diagnostics_.push_back(
             {code, std::move(message), span, DiagnosticSeverity::Error});
     }
 
     bool expect(TokenKind kind, const std::string &description)
     {
+        if (depthLimitAborted_)
+            return false;
         if (check(kind))
         {
             advance();
@@ -169,6 +223,13 @@ private:
                    peek().span);
         }
         return false;
+    }
+
+    void abortAfterStatementDepthLimit()
+    {
+        depthLimitAborted_ = true;
+        if (!tokens_.empty())
+            current_ = tokens_.size() - 1;
     }
 
     TypeSpecifier parseTypeSpecifier()
@@ -367,9 +428,18 @@ private:
         const TypeSpecifier returnType = parseTypeSpecifier();
         if (!check(TokenKind::IDENTIFIER))
         {
-            report("E_PARSE_EXPECTED_IDENTIFIER",
-                   "expected identifier after type specifier",
-                   peek().span);
+            if (check(TokenKind::STAR))
+            {
+                report("E_PARSE_POINTER_NOT_SUPPORTED",
+                       "pointer declarations are not supported",
+                       peek().span);
+            }
+            else
+            {
+                report("E_PARSE_EXPECTED_IDENTIFIER",
+                       "expected identifier after type specifier",
+                       peek().span);
+            }
             synchronizeTopLevel();
             return nullptr;
         }
@@ -607,9 +677,18 @@ private:
                 const TypeSpecifier type = parseTypeSpecifier();
                 if (!check(TokenKind::IDENTIFIER))
                 {
-                    report("E_PARSE_EXPECTED_IDENTIFIER",
-                           "expected identifier after type specifier",
-                           peek().span);
+                    if (check(TokenKind::STAR))
+                    {
+                        report("E_PARSE_POINTER_NOT_SUPPORTED",
+                               "pointer declarations are not supported",
+                               peek().span);
+                    }
+                    else
+                    {
+                        report("E_PARSE_EXPECTED_IDENTIFIER",
+                               "expected identifier after type specifier",
+                               peek().span);
+                    }
                     synchronizeStatement();
                     continue;
                 }
@@ -657,6 +736,17 @@ private:
 
     StatementPtr parseStatement()
     {
+        NestingGuard guard(
+            statementDepth_, kMaxStatementNestingDepth);
+        if (!guard.entered())
+        {
+            report("E_PARSE_NESTING_LIMIT",
+                   "maximum statement nesting depth exceeded",
+                   peek().span);
+            abortAfterStatementDepthLimit();
+            return nullptr;
+        }
+
         if (check(TokenKind::LEFT_BRACE))
             return parseBlock();
         if (check(TokenKind::KW_IF))
@@ -876,6 +966,72 @@ private:
             std::move(expression), spanTo(start, end));
     }
 
+    void skipOversizedExpression()
+    {
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        while (!check(TokenKind::END_OF_FILE))
+        {
+            const TokenKind kind = peek().kind;
+            if (parenDepth == 0 && bracketDepth == 0 &&
+                (kind == TokenKind::COMMA ||
+                 kind == TokenKind::SEMICOLON ||
+                 kind == TokenKind::RIGHT_PAREN ||
+                 kind == TokenKind::RIGHT_BRACKET ||
+                 kind == TokenKind::RIGHT_BRACE ||
+                 kind == TokenKind::LEFT_BRACE))
+            {
+                return;
+            }
+
+            if (kind == TokenKind::LEFT_PAREN)
+                ++parenDepth;
+            else if (kind == TokenKind::RIGHT_PAREN && parenDepth > 0)
+                --parenDepth;
+            else if (kind == TokenKind::LEFT_BRACKET)
+                ++bracketDepth;
+            else if (kind == TokenKind::RIGHT_BRACKET && bracketDepth > 0)
+                --bracketDepth;
+            advance();
+        }
+    }
+
+    ExpressionPtr recoverExpressionNestingLimit()
+    {
+        const SourceSpan span = peek().span;
+        report("E_PARSE_NESTING_LIMIT",
+               "maximum expression nesting depth exceeded", span);
+        skipOversizedExpression();
+        return std::make_unique<ErrorExpression>(span);
+    }
+
+    ExpressionPtr parseNestedExpression()
+    {
+        NestingGuard guard(
+            expressionDepth_, kMaxExpressionNestingDepth);
+        if (!guard.entered())
+            return recoverExpressionNestingLimit();
+        return parseExpression();
+    }
+
+    ExpressionPtr parseNestedAssignment()
+    {
+        NestingGuard guard(
+            expressionDepth_, kMaxExpressionNestingDepth);
+        if (!guard.entered())
+            return recoverExpressionNestingLimit();
+        return parseAssignment();
+    }
+
+    ExpressionPtr parseNestedUnary()
+    {
+        NestingGuard guard(
+            expressionDepth_, kMaxExpressionNestingDepth);
+        if (!guard.entered())
+            return recoverExpressionNestingLimit();
+        return parseUnary();
+    }
+
     ExpressionPtr parseExpression()
     {
         return parseAssignment();
@@ -888,7 +1044,7 @@ private:
             return lhs;
 
         const Token op = advance();
-        ExpressionPtr rhs = parseAssignment();
+        ExpressionPtr rhs = parseNestedAssignment();
         const SourceSpan span = spanTo(lhs->span.start, rhs->span.end);
         return std::make_unique<AssignmentExpression>(
             op.span, std::move(lhs), std::move(rhs), span);
@@ -1018,7 +1174,7 @@ private:
             check(TokenKind::BANG))
         {
             const Token op = advance();
-            ExpressionPtr operand = parseUnary();
+            ExpressionPtr operand = parseNestedUnary();
             UnaryOperator kind = UnaryOperator::PLUS;
             if (op.kind == TokenKind::MINUS)
                 kind = UnaryOperator::NEGATE;
@@ -1036,7 +1192,7 @@ private:
             const TypeSpecifier type{
                 typeKindFromToken(typeToken.kind), typeToken.span};
             (void)advance();
-            ExpressionPtr operand = parseUnary();
+            ExpressionPtr operand = parseNestedUnary();
             const SourceSpan span =
                 spanTo(leftParen.span.start, operand->span.end);
             return std::make_unique<CastExpression>(
@@ -1059,7 +1215,7 @@ private:
                 {
                     while (true)
                     {
-                        arguments.push_back(parseAssignment());
+                        arguments.push_back(parseNestedAssignment());
                         if (!match(TokenKind::COMMA))
                             break;
                         if (check(TokenKind::RIGHT_PAREN))
@@ -1146,7 +1302,7 @@ private:
                 }
                 else
                 {
-                    index = parseExpression();
+                    index = parseNestedExpression();
                     end = index->span.end;
                     if (check(TokenKind::RIGHT_BRACKET))
                     {
@@ -1241,7 +1397,7 @@ private:
         if (check(TokenKind::LEFT_PAREN))
         {
             const Token leftParen = advance();
-            ExpressionPtr expression = parseExpression();
+            ExpressionPtr expression = parseNestedExpression();
             SourcePosition end = expression->span.end;
             if (check(TokenKind::RIGHT_PAREN))
                 end = advance().span.end;

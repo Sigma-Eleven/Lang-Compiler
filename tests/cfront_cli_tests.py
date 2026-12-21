@@ -310,6 +310,46 @@ def test_syntax_error(harness):
         require(f"{source}:1:" in result.stderr, result.stderr)
         require(result.stdout == "", f"syntax error wrote TAC: {result.stdout!r}")
 
+        deep_source = Path(directory) / "deep.c"
+        write_source(
+            deep_source,
+            "int main() { return " + "(" * 256 + "1" + ")" * 256 + "; }\n",
+        )
+        deep_result = harness.command([deep_source])
+        require_failure(
+            deep_result,
+            1,
+            "error[E_PARSE_NESTING_LIMIT]",
+            "deep nesting subprocess",
+        )
+        require(
+            deep_result.stderr.count("error[E_PARSE_NESTING_LIMIT]") == 1,
+            f"deep nesting diagnostic was duplicated: {deep_result.stderr!r}",
+        )
+        require(
+            deep_result.stdout == "",
+            f"deep nesting wrote TAC: {deep_result.stdout!r}",
+        )
+
+        unclosed_source = Path(directory) / "unclosed_if.c"
+        unclosed_lines = (
+            ["int main() {"]
+            + ["if (1) {"] * 50
+            + ["return 0;"]
+        )
+        write_source(unclosed_source, "\n".join(unclosed_lines) + "\n")
+        unclosed_result = harness.command([unclosed_source])
+        require_failure(
+            unclosed_result,
+            1,
+            "error[E_PARSE_UNEXPECTED_EOF]",
+            "unclosed nested if subprocess",
+        )
+        require(
+            unclosed_result.stderr.count("error[E_PARSE_UNEXPECTED_EOF]") == 1,
+            f"EOF diagnostic was duplicated: {unclosed_result.stderr!r}",
+        )
+
 
 def test_semantic_error_and_order(harness):
     with harness.case("semantic errors preserve order"), \

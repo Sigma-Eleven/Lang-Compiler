@@ -46,6 +46,18 @@ bool hasDiagnostic(const ParseResult &result, const std::string &code)
     return false;
 }
 
+std::size_t diagnosticCount(
+    const ParseResult &result, const std::string &code)
+{
+    std::size_t count = 0;
+    for (const Diagnostic &diagnostic : result.diagnostics)
+    {
+        if (diagnostic.code == code)
+            ++count;
+    }
+    return count;
+}
+
 const Diagnostic &diagnosticWithCode(
     const ParseResult &result, const std::string &code)
 {
@@ -563,6 +575,255 @@ void testInt64MinimumSyntaxTree()
           "--2^63 must remain nested unary operators");
 }
 
+std::string parenthesizedMain(std::size_t depth)
+{
+    return "int main() { return " +
+           std::string(depth, '(') + "1" +
+           std::string(depth, ')') + "; }\n";
+}
+
+std::string repeatedIfs(std::size_t depth, bool closeBlocks)
+{
+    std::string source = "int main() {\nint x = 0;\n";
+    for (std::size_t i = 0; i < depth; ++i)
+        source += "if (1) {\n";
+    source += "x = 1;\n";
+    if (closeBlocks)
+    {
+        for (std::size_t i = 0; i < depth; ++i)
+            source += "}\n";
+        source += "return x;\n";
+    }
+    source += "}\n";
+    return source;
+}
+
+void testNestingDepthProtection()
+{
+    requireSuccess(Parser(parenthesizedMain(64)).parse(),
+                   "64 nested parentheses");
+    requireSuccess(Parser(parenthesizedMain(96)).parse(),
+                   "96 nested parentheses");
+
+    const std::size_t overLimitDepths[]{97, 214, 215, 512};
+    for (const std::size_t depth : overLimitDepths)
+    {
+        const ParseResult result =
+            Parser(parenthesizedMain(depth)).parse();
+        check(result.hasErrors() &&
+                  diagnosticCount(
+                      result, "E_PARSE_NESTING_LIMIT") == 1 &&
+                  result.diagnostics.size() == 1,
+              "deep parentheses must report one nesting-limit diagnostic: " +
+                  std::to_string(depth));
+    }
+
+    const ParseResult deepUnary = Parser(
+        "int main() { return " + std::string(200, '!') + "1; }\n").parse();
+    check(deepUnary.hasErrors() &&
+              diagnosticCount(deepUnary, "E_PARSE_NESTING_LIMIT") == 1 &&
+              deepUnary.diagnostics.size() == 1,
+          "deep unary chain must report one nesting-limit diagnostic");
+
+    std::string deepAssignment = "int main() { int a = 0; ";
+    for (int i = 0; i < 200; ++i)
+        deepAssignment += "a = ";
+    deepAssignment += "1; return a; }\n";
+    const ParseResult assignmentResult =
+        Parser(deepAssignment).parse();
+    check(assignmentResult.hasErrors() &&
+              diagnosticCount(
+                  assignmentResult, "E_PARSE_NESTING_LIMIT") == 1 &&
+              assignmentResult.diagnostics.size() == 1,
+          "deep assignment chain must report one nesting-limit diagnostic");
+
+    std::string deepCalls =
+        "int f(int x) { return x; }\nint main() { return ";
+    for (int i = 0; i < 200; ++i)
+        deepCalls += "f(";
+    deepCalls += "1";
+    for (int i = 0; i < 200; ++i)
+        deepCalls += ")";
+    deepCalls += "; }\n";
+    const ParseResult callsResult = Parser(deepCalls).parse();
+    check(callsResult.hasErrors() &&
+              diagnosticCount(callsResult, "E_PARSE_NESTING_LIMIT") == 1 &&
+              callsResult.diagnostics.size() == 1,
+          "deep nested calls must report one nesting-limit diagnostic");
+
+    std::string deepCallsWithinLimit =
+        "int f(int x) { return x; }\nint main() { return ";
+    for (int i = 0; i < 64; ++i)
+        deepCallsWithinLimit += "f(";
+    deepCallsWithinLimit += "1";
+    for (int i = 0; i < 64; ++i)
+        deepCallsWithinLimit += ")";
+    deepCallsWithinLimit += "; }\n";
+    requireSuccess(Parser(deepCallsWithinLimit).parse(),
+                   "64 nested calls");
+
+    std::string deepSubscripts = "int a[2];\nint main() { return ";
+    for (int i = 0; i < 200; ++i)
+        deepSubscripts += "a[";
+    deepSubscripts += "0";
+    for (int i = 0; i < 200; ++i)
+        deepSubscripts += "]";
+    deepSubscripts += "; }\n";
+    const ParseResult subscriptsResult =
+        Parser(deepSubscripts).parse();
+    check(subscriptsResult.hasErrors() &&
+              diagnosticCount(
+                  subscriptsResult, "E_PARSE_NESTING_LIMIT") == 1 &&
+              subscriptsResult.diagnostics.size() == 1,
+          "deep nested subscripts must report one nesting-limit diagnostic");
+
+    requireSuccess(Parser(repeatedIfs(200, true)).parse(),
+                   "200 nested if statements");
+
+    const ParseResult deepIf =
+        Parser(repeatedIfs(400, true)).parse();
+    check(deepIf.hasErrors() &&
+              diagnosticCount(deepIf, "E_PARSE_NESTING_LIMIT") == 1 &&
+              deepIf.diagnostics.size() == 1,
+          "deep if nesting must report one nesting-limit diagnostic");
+
+    std::string deepWhile = "int main() {\n";
+    for (int i = 0; i < 400; ++i)
+        deepWhile += "while (1) {\n";
+    deepWhile += "break;\n";
+    for (int i = 0; i < 400; ++i)
+        deepWhile += "}\n";
+    deepWhile += "return 0;\n}\n";
+    const ParseResult whileResult = Parser(deepWhile).parse();
+    check(whileResult.hasErrors() &&
+              diagnosticCount(
+                  whileResult, "E_PARSE_NESTING_LIMIT") == 1 &&
+              whileResult.diagnostics.size() == 1,
+          "deep loop nesting must report one nesting-limit diagnostic");
+
+    std::string deepFor = "int main() {\n";
+    for (int i = 0; i < 400; ++i)
+        deepFor += "for (;;) {\n";
+    deepFor += "break;\n";
+    for (int i = 0; i < 400; ++i)
+        deepFor += "}\n";
+    deepFor += "return 0;\n}\n";
+    const ParseResult forResult = Parser(deepFor).parse();
+    check(forResult.hasErrors() &&
+              diagnosticCount(
+                  forResult, "E_PARSE_NESTING_LIMIT") == 1 &&
+              forResult.diagnostics.size() == 1,
+          "deep for nesting must report one nesting-limit diagnostic");
+
+    std::string deepDo = "int main() {\n";
+    for (int i = 0; i < 400; ++i)
+        deepDo += "do {\n";
+    deepDo += "break;\n";
+    for (int i = 0; i < 400; ++i)
+        deepDo += "} while (0);\n";
+    deepDo += "return 0;\n}\n";
+    const ParseResult doResult = Parser(deepDo).parse();
+    check(doResult.hasErrors() &&
+              diagnosticCount(
+                  doResult, "E_PARSE_NESTING_LIMIT") == 1 &&
+              doResult.diagnostics.size() == 1,
+          "deep do-while nesting must report one nesting-limit diagnostic");
+
+    std::string deepBlocks = "int main() {\n";
+    for (int i = 0; i < 600; ++i)
+        deepBlocks += "{\n";
+    deepBlocks += "return 0;\n";
+    for (int i = 0; i < 600; ++i)
+        deepBlocks += "}\n";
+    deepBlocks += "}\n";
+    const ParseResult blocksResult = Parser(deepBlocks).parse();
+    check(blocksResult.hasErrors() &&
+              diagnosticCount(
+                  blocksResult, "E_PARSE_NESTING_LIMIT") == 1 &&
+              blocksResult.diagnostics.size() == 1,
+          "deep compound blocks must report one nesting-limit diagnostic");
+
+    const ParseResult incomplete = Parser(
+        "int main() { return " + std::string(200, '(') + "1; }\n").parse();
+    check(incomplete.hasErrors() &&
+              diagnosticCount(
+                  incomplete, "E_PARSE_NESTING_LIMIT") == 1 &&
+              diagnosticCount(
+                  incomplete, "E_PARSE_UNEXPECTED_EOF") == 3 &&
+              incomplete.diagnostics.size() == 4,
+          "deep incomplete expression must be diagnosed and recovered");
+
+    const ParseResult afterLimit = Parser(
+        "int main() { return " + std::string(200, '(') + "1" +
+        std::string(200, ')') + "; int x = 1 return x; }\n").parse();
+    check(afterLimit.hasErrors() &&
+              diagnosticCount(
+                  afterLimit, "E_PARSE_NESTING_LIMIT") == 1 &&
+              diagnosticCount(
+                  afterLimit, "E_PARSE_EXPECTED_TOKEN") == 1 &&
+              afterLimit.diagnostics.size() == 2,
+          "recovery after nesting limit must preserve later syntax errors");
+}
+
+void testEofDiagnosticDeduplication()
+{
+    const ParseResult singleUnclosed =
+        Parser("int f() { return 1;").parse();
+    check(singleUnclosed.hasErrors() &&
+              diagnosticCount(
+                  singleUnclosed, "E_PARSE_UNEXPECTED_EOF") == 1 &&
+              singleUnclosed.diagnostics.size() == 1,
+          "single unclosed block must report one EOF diagnostic");
+
+    const ParseResult nestedIfs =
+        Parser(repeatedIfs(50, false)).parse();
+    check(nestedIfs.hasErrors() &&
+              diagnosticCount(
+                  nestedIfs, "E_PARSE_UNEXPECTED_EOF") == 1 &&
+              nestedIfs.diagnostics.size() == 1,
+          "unclosed nested if blocks must deduplicate identical EOF errors");
+
+    std::string nestedWhile = "int main() {\n";
+    for (int i = 0; i < 50; ++i)
+        nestedWhile += "while (1) {\n";
+    nestedWhile += "return 0;\n";
+    const ParseResult loops = Parser(nestedWhile).parse();
+    check(loops.hasErrors() &&
+              diagnosticCount(loops, "E_PARSE_UNEXPECTED_EOF") == 1 &&
+              loops.diagnostics.size() == 1,
+          "unclosed nested loops must deduplicate identical EOF errors");
+
+    const ParseResult differentEofErrors =
+        Parser("int main() { return 0").parse();
+    check(differentEofErrors.hasErrors() &&
+              diagnosticCount(
+                  differentEofErrors, "E_PARSE_UNEXPECTED_EOF") == 2 &&
+              differentEofErrors.diagnostics.size() == 2,
+          "different missing delimiters at EOF must remain distinct");
+
+    const ParseResult independentErrors = Parser(
+        "int main() { int x = 1 return x; }\n"
+        "int f() { return 1 + ; }\n").parse();
+    check(independentErrors.hasErrors() &&
+              diagnosticCount(
+                  independentErrors, "E_PARSE_EXPECTED_TOKEN") == 1 &&
+              diagnosticCount(
+                  independentErrors, "E_PARSE_EXPECTED_EXPRESSION") == 1 &&
+              independentErrors.diagnostics.size() == 2,
+          "independent syntax errors at different positions must remain");
+
+    const ParseResult mixed = Parser(
+        "int f() { int x = 1 return x; }\n"
+        "int g() { return 1; ").parse();
+    check(mixed.hasErrors() &&
+              diagnosticCount(
+                  mixed, "E_PARSE_EXPECTED_TOKEN") == 1 &&
+              diagnosticCount(
+                  mixed, "E_PARSE_UNEXPECTED_EOF") == 1 &&
+              mixed.diagnostics.size() == 2,
+          "independent syntax and EOF errors must both remain");
+}
+
 void testSyntaxErrorRecovery()
 {
     const ParseResult missingSemicolon =
@@ -597,10 +858,59 @@ void testSyntaxErrorRecovery()
     check(returned.value != nullptr &&
               returned.value->kind == NodeKind::BINARY_EXPRESSION,
           "incomplete expression recovery must retain an error placeholder");
+
+    testNestingDepthProtection();
+    testEofDiagnosticDeduplication();
 }
 
 void testTopLevelAndParameterDiagnostics()
 {
+    const std::string globalPointerSource =
+        "int *globalPointer;\nint main() { return 0; }\n";
+    const ParseResult globalPointer =
+        Parser(globalPointerSource).parse();
+    const std::size_t globalStar =
+        globalPointerSource.find('*');
+    check(globalPointer.hasErrors() &&
+              hasDiagnostic(globalPointer,
+                            "E_PARSE_POINTER_NOT_SUPPORTED") &&
+              !hasDiagnostic(globalPointer,
+                             "E_PARSE_EXPECTED_IDENTIFIER") &&
+              globalPointer.diagnostics.size() == 1 &&
+              diagnosticWithCode(
+                  globalPointer, "E_PARSE_POINTER_NOT_SUPPORTED")
+                      .span.start.byteOffset == globalStar,
+          "global pointer declaration must report pointer-not-supported at '*'");
+
+    const std::string localPointerSource =
+        "int main() { int *localPointer; return 0; }\n";
+    const ParseResult localPointer =
+        Parser(localPointerSource).parse();
+    const std::size_t localStar =
+        localPointerSource.find('*');
+    check(localPointer.hasErrors() &&
+              hasDiagnostic(localPointer,
+                            "E_PARSE_POINTER_NOT_SUPPORTED") &&
+              !hasDiagnostic(localPointer,
+                             "E_PARSE_EXPECTED_IDENTIFIER") &&
+              localPointer.diagnostics.size() == 1 &&
+              diagnosticWithCode(
+                  localPointer, "E_PARSE_POINTER_NOT_SUPPORTED")
+                      .span.start.byteOffset == localStar,
+          "local pointer declaration must report pointer-not-supported at '*'");
+
+    const ParseResult multiplication =
+        Parser("int main() { int x = 2; return x * 3; }").parse();
+    requireSuccess(multiplication, "multiplication after pointer diagnostic");
+
+    const ParseResult missingName =
+        Parser("int main() { int = 1; return 0; }").parse();
+    check(missingName.hasErrors() &&
+              hasDiagnostic(missingName, "E_PARSE_EXPECTED_IDENTIFIER") &&
+              !hasDiagnostic(missingName,
+                             "E_PARSE_POINTER_NOT_SUPPORTED"),
+          "missing non-pointer declaration name must keep existing diagnostic");
+
     const ParseResult illegalTopLevel =
         Parser("if (x) { }").parse();
     check(illegalTopLevel.hasErrors() &&

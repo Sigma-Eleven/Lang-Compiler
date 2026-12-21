@@ -73,6 +73,18 @@ bool hasDiagnostic(const SemanticResult &result, const std::string &code)
     return false;
 }
 
+std::size_t diagnosticCount(
+    const SemanticResult &result, const std::string &code)
+{
+    std::size_t count = 0;
+    for (const Diagnostic &diagnostic : result.diagnostics)
+    {
+        if (diagnostic.code == code)
+            ++count;
+    }
+    return count;
+}
+
 void requireError(const std::string &source, const std::string &code,
                   const std::string &label)
 {
@@ -988,6 +1000,69 @@ void testArrayMisuseDiagnostics()
     };
     for (const auto &entry : invalid)
         requireError(entry.first, entry.second, "array misuse");
+
+    Fixture arrayReturn = analyzeSource(
+        "int data[2];\n"
+        "int main() { return data; }\n");
+    check(!arrayReturn.semantic.success &&
+              arrayReturn.semantic.model == nullptr &&
+              diagnosticCount(
+                  arrayReturn.semantic, "E_SEM_ARRAY_AS_SCALAR") == 1 &&
+              !hasDiagnostic(
+                  arrayReturn.semantic, "E_SEM_RETURN_TYPE_MISMATCH") &&
+              arrayReturn.semantic.diagnostics.size() == 1,
+          "array return must not cascade into return type mismatch");
+
+    Fixture arrayAssignment = analyzeSource(
+        "int f() { int a[2]; int x = 1; x = a; return x; }\n");
+    check(!arrayAssignment.semantic.success &&
+              diagnosticCount(
+                  arrayAssignment.semantic,
+                  "E_SEM_ARRAY_AS_SCALAR") == 1 &&
+              !hasDiagnostic(
+                  arrayAssignment.semantic,
+                  "E_SEM_INCOMPATIBLE_ASSIGNMENT") &&
+              arrayAssignment.semantic.diagnostics.size() == 1,
+          "array assignment RHS must retain only array-as-scalar diagnostic");
+
+    Fixture arrayArithmetic = analyzeSource(
+        "int f() { int a[2]; return a + 1; }\n");
+    check(!arrayArithmetic.semantic.success &&
+              diagnosticCount(
+                  arrayArithmetic.semantic,
+                  "E_SEM_ARRAY_AS_SCALAR") == 1 &&
+              !hasDiagnostic(
+                  arrayArithmetic.semantic, "E_SEM_INVALID_BINARY_OPERATOR") &&
+              !hasDiagnostic(
+                  arrayArithmetic.semantic, "E_SEM_RETURN_TYPE_MISMATCH") &&
+              arrayArithmetic.semantic.diagnostics.size() == 1,
+          "array arithmetic must retain only array-as-scalar diagnostic");
+
+    Fixture ordinaryReturnMismatch = analyzeSource(
+        "int f() { return 1.0; }\n");
+    check(!ordinaryReturnMismatch.semantic.success &&
+              diagnosticCount(
+                  ordinaryReturnMismatch.semantic,
+                  "E_SEM_RETURN_TYPE_MISMATCH") == 1 &&
+              !hasDiagnostic(
+                  ordinaryReturnMismatch.semantic,
+                  "E_SEM_ARRAY_AS_SCALAR"),
+          "ordinary return type mismatch must still be reported");
+
+    Fixture independentErrors = analyzeSource(
+        "int f() { int a[2]; return a + missing; }\n");
+    check(!independentErrors.semantic.success &&
+              diagnosticCount(
+                  independentErrors.semantic,
+                  "E_SEM_ARRAY_AS_SCALAR") == 1 &&
+              diagnosticCount(
+                  independentErrors.semantic,
+                  "E_SEM_UNDECLARED_IDENTIFIER") == 1 &&
+              !hasDiagnostic(
+                  independentErrors.semantic,
+                  "E_SEM_RETURN_TYPE_MISMATCH") &&
+              independentErrors.semantic.diagnostics.size() == 2,
+          "independent array and identifier errors must both be reported");
 }
 
 void testArrayScopesAndShadowing()

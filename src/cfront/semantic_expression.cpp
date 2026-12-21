@@ -504,6 +504,7 @@ SemanticType SemanticAnalysisContext::analyzeIdentifier(
                    "array '" + identifier.name +
                        "' cannot be used as a scalar expression",
                    identifier.span);
+            info.type = SemanticType::errorType();
             info.isLValue = false;
             storeExpressionInfo(identifier, std::move(info));
             return SemanticType::errorType();
