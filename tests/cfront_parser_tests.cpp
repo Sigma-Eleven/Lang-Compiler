@@ -46,6 +46,17 @@ bool hasDiagnostic(const ParseResult &result, const std::string &code)
     return false;
 }
 
+const Diagnostic &diagnosticWithCode(
+    const ParseResult &result, const std::string &code)
+{
+    for (const Diagnostic &diagnostic : result.diagnostics)
+    {
+        if (diagnostic.code == code)
+            return diagnostic;
+    }
+    throw Failure("missing diagnostic " + code);
+}
+
 template <typename T>
 const T &asNode(const AstNode *node, const std::string &label)
 {
@@ -615,12 +626,327 @@ void testTopLevelAndParameterDiagnostics()
               std::to_string(incompleteFunction.diagnostics.size()) + ": " +
               incompleteCodes);
 
-    const ParseResult arraySyntax =
-        Parser("int values[4];").parse();
-    check(arraySyntax.hasErrors() &&
-              hasDiagnostic(arraySyntax, "E_PARSE_ARRAY_NOT_SUPPORTED") &&
-              arraySyntax.translationUnit->declarations.empty(),
-          "array extension syntax must be rejected by the Core Parser");
+}
+
+void testArrayDeclarations()
+{
+    const ParseResult result = Parser(
+        "int globalValues[2 + 3 * 4];\n"
+        "int helper() {\n"
+        "  int localValues[8];\n"
+        "  for (int loopValues[4]; ; ) break;\n"
+        "  return localValues[0];\n"
+        "}\n").parse();
+    requireSuccess(result, "array declarations");
+    check(result.translationUnit->declarations.size() == 2,
+          "array declaration recovery/count mismatch");
+
+    const VariableDeclaration &global = asNode<VariableDeclaration>(
+        &declarationAt(result, 0), "global array");
+    check(global.type.kind == TypeSpecifierKind::INT &&
+              global.name == "globalValues" && global.array != nullptr &&
+              global.initializer == nullptr,
+          "global array declaration fields mismatch");
+    const BinaryExpression &sum = asNode<BinaryExpression>(
+        global.array->length.get(), "array length expression");
+    const BinaryExpression &product = asNode<BinaryExpression>(
+        sum.right.get(), "array length product");
+    check(sum.op == BinaryOperator::ADD &&
+              product.op == BinaryOperator::MULTIPLY &&
+              asNode<IntegerLiteralExpression>(sum.left.get(), "length lhs")
+                      .value.magnitude == 2 &&
+              asNode<IntegerLiteralExpression>(product.left.get(), "mul lhs")
+                      .value.magnitude == 3 &&
+              asNode<IntegerLiteralExpression>(product.right.get(), "mul rhs")
+                      .value.magnitude == 4,
+          "array length must retain the full expression tree");
+
+    const FunctionDefinition &function =
+        functionDefinitionAt(result, 1, "array declaration function");
+    check(function.body->statements.size() == 3,
+          "local and for array declarations must be retained");
+    const VariableDeclarationStatement &localStatement =
+        asNode<VariableDeclarationStatement>(
+            &statementAt(*function.body, 0, "local array statement"),
+            "local array statement");
+    check(localStatement.declaration->array != nullptr &&
+              localStatement.declaration->initializer == nullptr &&
+              asNode<IntegerLiteralExpression>(
+                  localStatement.declaration->array->length.get(),
+                  "local array length").value.magnitude == 8,
+          "local array declaration mismatch");
+
+    const ForStatement &loop = asNode<ForStatement>(
+        &statementAt(*function.body, 1, "for array initializer"),
+        "for array initializer");
+    check(loop.initializer.kind == ForInitializer::Kind::DECLARATION &&
+              loop.initializer.declaration != nullptr &&
+              loop.initializer.declaration->array != nullptr &&
+              loop.initializer.declaration->initializer == nullptr &&
+              asNode<IntegerLiteralExpression>(
+                  loop.initializer.declaration->array->length.get(),
+                  "for array length").value.magnitude == 4,
+          "for initializer array declaration mismatch");
+}
+
+void testArraySubscriptsAndPostfixChains()
+{
+    const ParseResult result = Parser(
+        "int factory(int x);\n"
+        "void use(int values[], int i, int rhs) {\n"
+        "  int read = factory(1)[i + 2];\n"
+        "  values[i] = rhs;\n"
+        "  values[i](2);\n"
+        "}\n").parse();
+    check(result.hasErrors() &&
+              hasDiagnostic(result, "E_PARSE_ARRAY_PARAMETER_NOT_SUPPORTED") &&
+              result.diagnostics.size() == 1,
+          "only the array parameter itself may be diagnosed");
+    const FunctionDefinition &function =
+        functionDefinitionAt(result, 1, "subscript chain function");
+    check(function.body->statements.size() == 3,
+          "postfix subscript statements must be retained");
+
+    const VariableDeclarationStatement &readStatement =
+        asNode<VariableDeclarationStatement>(
+            &statementAt(*function.body, 0, "subscript read"),
+            "subscript read declaration");
+    const SubscriptExpression &read = asNode<SubscriptExpression>(
+        readStatement.declaration->initializer.get(), "factory subscript");
+    check(read.base->kind == NodeKind::CALL_EXPRESSION &&
+              read.index->kind == NodeKind::BINARY_EXPRESSION,
+          "call and subscript must coexist in one postfix chain");
+
+    const Expression &assignmentExpression =
+        expressionStatementAt(*function.body, 1, "subscript assignment");
+    const AssignmentExpression &assignment = asNode<AssignmentExpression>(
+        &assignmentExpression, "subscript assignment");
+    check(assignment.target->kind == NodeKind::SUBSCRIPT_EXPRESSION &&
+              asNode<SubscriptExpression>(
+                  assignment.target.get(), "assignment target")
+                      .base->kind == NodeKind::IDENTIFIER_EXPRESSION &&
+              assignment.value->kind == NodeKind::IDENTIFIER_EXPRESSION,
+          "subscript assignment target AST mismatch");
+
+    const Expression &calledExpression =
+        expressionStatementAt(*function.body, 2, "called subscript");
+    const CallExpression &call =
+        asNode<CallExpression>(&calledExpression, "called subscript");
+    check(call.callee->kind == NodeKind::SUBSCRIPT_EXPRESSION,
+          "a subscript result must remain available to postfix call parsing");
+}
+
+void testArrayMultidimensionalDiagnostic()
+{
+    const std::string declarationSource =
+        "int matrix[2][3];\nint next;\n";
+    const ParseResult declaration =
+        Parser(declarationSource).parse();
+    check(declaration.hasErrors() &&
+              hasDiagnostic(declaration,
+                            "E_PARSE_ARRAY_MULTIDIMENSIONAL") &&
+              declaration.translationUnit->declarations.size() == 2,
+          "second declaration dimension must be diagnosed and recovered");
+    const VariableDeclaration &matrix = asNode<VariableDeclaration>(
+        &declarationAt(declaration, 0), "matrix declaration");
+    check(matrix.array != nullptr &&
+              matrix.array->length->kind ==
+                  NodeKind::INTEGER_LITERAL_EXPRESSION,
+          "first dimension must remain in the recovery AST");
+    const std::size_t secondBracket =
+        declarationSource.find(']', declarationSource.find('[')) + 1;
+    check(diagnosticWithCode(
+              declaration, "E_PARSE_ARRAY_MULTIDIMENSIONAL")
+                  .span.start.byteOffset == secondBracket,
+          "multidimensional diagnostic must point at the second '['");
+
+    const ParseResult subscript =
+        Parser("int f() { return matrix[i][j]; }").parse();
+    check(subscript.hasErrors() &&
+              hasDiagnostic(subscript,
+                            "E_PARSE_ARRAY_MULTIDIMENSIONAL") &&
+              subscript.diagnostics.size() == 1,
+          "second continuous subscript must be reported once");
+    const FunctionDefinition &function =
+        functionDefinitionAt(subscript, 0, "multidimensional subscript");
+    const ReturnStatement &returned = asNode<ReturnStatement>(
+        &statementAt(*function.body, 0, "multidimensional return"),
+        "multidimensional return");
+    check(returned.value != nullptr &&
+              returned.value->kind == NodeKind::SUBSCRIPT_EXPRESSION,
+          "recovery must retain the first subscript expression");
+}
+
+void testArrayMissingLengthAndCloseDiagnostics()
+{
+    const ParseResult emptyDeclaration = Parser(
+        "int empty[];\nint next;\n").parse();
+    check(emptyDeclaration.hasErrors() &&
+              hasDiagnostic(emptyDeclaration,
+                            "E_PARSE_ARRAY_LENGTH_MISSING") &&
+              emptyDeclaration.diagnostics.size() == 1 &&
+              emptyDeclaration.translationUnit->declarations.size() == 2,
+          "empty array declaration length must diagnose without cascading");
+    const VariableDeclaration &empty = asNode<VariableDeclaration>(
+        &declarationAt(emptyDeclaration, 0), "empty array declaration");
+    check(empty.array != nullptr &&
+              empty.array->length->kind == NodeKind::ERROR_EXPRESSION,
+          "empty declaration length must keep an error placeholder");
+
+    const ParseResult emptySubscript = Parser(
+        "int f() { return values[]; }\nint next;\n").parse();
+    check(emptySubscript.hasErrors() &&
+              hasDiagnostic(emptySubscript,
+                            "E_PARSE_ARRAY_LENGTH_MISSING") &&
+              emptySubscript.diagnostics.size() == 1 &&
+              emptySubscript.translationUnit->declarations.size() == 2,
+          "empty subscript must diagnose without cascading");
+    const FunctionDefinition &emptyFunction =
+        functionDefinitionAt(emptySubscript, 0, "empty subscript");
+    const ReturnStatement &emptyReturn = asNode<ReturnStatement>(
+        &statementAt(*emptyFunction.body, 0, "empty subscript return"),
+        "empty subscript return");
+    const SubscriptExpression &emptyIndex = asNode<SubscriptExpression>(
+        emptyReturn.value.get(), "empty subscript expression");
+    check(emptyIndex.index->kind == NodeKind::ERROR_EXPRESSION,
+          "empty subscript must keep an error placeholder");
+
+    const ParseResult missingClose = Parser(
+        "int broken[4;\n"
+        "int recovered;\n"
+        "int f() { return values[1; }\n").parse();
+    check(missingClose.hasErrors() &&
+              hasDiagnostic(missingClose,
+                            "E_PARSE_ARRAY_CLOSE_EXPECTED") &&
+              missingClose.translationUnit->declarations.size() == 3,
+          "missing ']' must recover to following declarations");
+    const FunctionDefinition &function =
+        functionDefinitionAt(missingClose, 2, "missing close function");
+    const ReturnStatement &returned = asNode<ReturnStatement>(
+        &statementAt(*function.body, 0, "missing close return"),
+        "missing close return");
+    const SubscriptExpression &subscript = asNode<SubscriptExpression>(
+        returned.value.get(), "missing close subscript");
+    check(subscript.index->kind == NodeKind::INTEGER_LITERAL_EXPRESSION,
+          "missing close must preserve the parsed index");
+}
+
+void testArrayInitializerAndParameterReturnDiagnostics()
+{
+    const std::string initializerSource =
+        "int a[2] = 1;\n"
+        "int b[2] = {1, 2};\n"
+        "int ok;\n";
+    const ParseResult initializer =
+        Parser(initializerSource).parse();
+    check(initializer.hasErrors() &&
+              hasDiagnostic(
+                  initializer,
+                  "E_PARSE_ARRAY_INITIALIZER_NOT_SUPPORTED") &&
+              initializer.translationUnit->declarations.size() == 3,
+          "array initializers must be rejected and declarations recovered");
+    const VariableDeclaration &a = asNode<VariableDeclaration>(
+        &declarationAt(initializer, 0), "scalar-initialized array");
+    const VariableDeclaration &b = asNode<VariableDeclaration>(
+        &declarationAt(initializer, 1), "list-initialized array");
+    check(a.array != nullptr && a.initializer == nullptr &&
+              b.array != nullptr && b.initializer == nullptr,
+          "rejected initializers must not become array AST initializers");
+    const std::size_t firstAssign = initializerSource.find('=');
+    check(diagnosticWithCode(
+              initializer,
+              "E_PARSE_ARRAY_INITIALIZER_NOT_SUPPORTED")
+                  .span.start.byteOffset == firstAssign,
+          "array initializer diagnostic must point at '='");
+
+    const ParseResult forInitializer = Parser(
+        "int f() { for (int a[2] = 1; ; ) break; return 0; }").parse();
+    check(forInitializer.hasErrors() &&
+              hasDiagnostic(
+                  forInitializer,
+                  "E_PARSE_ARRAY_INITIALIZER_NOT_SUPPORTED") &&
+              forInitializer.translationUnit->declarations.size() == 1,
+          "array for-initializer may not carry an initializer");
+
+    const ParseResult signature = Parser(
+        "int f(int values[3]);\n"
+        "int g()[4];\n"
+        "int h()[5] { return 0; }\n").parse();
+    check(signature.hasErrors() &&
+              hasDiagnostic(
+                  signature,
+                  "E_PARSE_ARRAY_PARAMETER_NOT_SUPPORTED") &&
+              hasDiagnostic(
+                  signature,
+                  "E_PARSE_ARRAY_RETURN_NOT_SUPPORTED") &&
+              signature.translationUnit->declarations.size() == 3,
+          "array parameters and returns must diagnose and recover");
+    const FunctionDeclaration &f = asNode<FunctionDeclaration>(
+        &declarationAt(signature, 0), "array parameter prototype");
+    const FunctionDeclaration &g = asNode<FunctionDeclaration>(
+        &declarationAt(signature, 1), "array return prototype");
+    const FunctionDefinition &h = functionDefinitionAt(
+        signature, 2, "array return definition");
+    check(f.signature.parameters.size() == 1 &&
+              g.signature.parameters.empty() &&
+              h.body != nullptr && h.body->statements.size() == 1,
+          "signature recovery AST mismatch");
+}
+
+void testArraySourceSpansAndRecovery()
+{
+    const std::string declarationSource =
+        "int values[2 + 3];\nint next;\n";
+    const ParseResult declaration = Parser(declarationSource).parse();
+    requireSuccess(declaration, "array declaration spans");
+    check(declaration.translationUnit->declarations.size() == 2,
+          "span source must parse both declarations");
+    const VariableDeclaration &values = asNode<VariableDeclaration>(
+        &declarationAt(declaration, 0), "spanned array declaration");
+    const std::size_t declarationLeft = declarationSource.find('[');
+    const std::size_t declarationRight = declarationSource.find(']');
+    check(values.array != nullptr &&
+              values.array->leftBracketSpan.start.byteOffset ==
+                  declarationLeft &&
+              values.array->leftBracketSpan.end.byteOffset ==
+                  declarationLeft + 1 &&
+              values.array->rightBracketSpan.start.byteOffset ==
+                  declarationRight &&
+              values.array->rightBracketSpan.end.byteOffset ==
+                  declarationRight + 1 &&
+              values.array->length->span.start.byteOffset ==
+                  declarationLeft + 1 &&
+              values.array->length->span.end.byteOffset == declarationRight &&
+              values.span.start.byteOffset == 0 &&
+              values.span.end.byteOffset ==
+                  declarationSource.find(';') + 1,
+          "array declarator spans mismatch");
+
+    const std::string subscriptSource =
+        "int f() {\n"
+        "  return values[i + 1];\n"
+        "}\n";
+    const ParseResult subscript = Parser(subscriptSource).parse();
+    requireSuccess(subscript, "array subscript spans");
+    const FunctionDefinition &function =
+        functionDefinitionAt(subscript, 0, "spanned subscript function");
+    const ReturnStatement &returned = asNode<ReturnStatement>(
+        &statementAt(*function.body, 0, "spanned subscript return"),
+        "spanned subscript return");
+    const SubscriptExpression &expression = asNode<SubscriptExpression>(
+        returned.value.get(), "spanned subscript");
+    const std::size_t left = subscriptSource.find('[');
+    const std::size_t right = subscriptSource.find(']');
+    check(expression.leftBracketSpan.start.byteOffset == left &&
+              expression.leftBracketSpan.end.byteOffset == left + 1 &&
+              expression.rightBracketSpan.start.byteOffset == right &&
+              expression.rightBracketSpan.end.byteOffset == right + 1 &&
+              expression.index->span.start.byteOffset == left + 1 &&
+              expression.index->span.end.byteOffset == right &&
+              expression.span.start.byteOffset ==
+                  subscriptSource.find("values") &&
+              expression.span.end.byteOffset == right + 1,
+          "subscript expression spans mismatch");
 }
 
 void testParserLeavesSemanticChecksToAnalyzer()
@@ -714,6 +1040,17 @@ int main()
         {"syntax error recovery", testSyntaxErrorRecovery},
         {"top-level and parameter diagnostics",
          testTopLevelAndParameterDiagnostics},
+        {"array declarations", testArrayDeclarations},
+        {"array subscripts and postfix chains",
+         testArraySubscriptsAndPostfixChains},
+        {"array multidimensional diagnostic",
+         testArrayMultidimensionalDiagnostic},
+        {"array missing length and close diagnostics",
+         testArrayMissingLengthAndCloseDiagnostics},
+        {"array initializer, parameter and return diagnostics",
+         testArrayInitializerAndParameterReturnDiagnostics},
+        {"array source spans and recovery",
+         testArraySourceSpansAndRecovery},
         {"parser leaves semantic checks to analyzer",
          testParserLeavesSemanticChecksToAnalyzer},
         {"comprehensive program", testComprehensiveProgram}

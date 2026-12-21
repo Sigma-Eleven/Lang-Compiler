@@ -73,6 +73,16 @@ CallExpression::CallExpression(
 {
 }
 
+SubscriptExpression::SubscriptExpression(
+    ExpressionPtr baseExpression, ExpressionPtr indexExpression,
+    SourceSpan leftBracket, SourceSpan rightBracket,
+    SourceSpan sourceSpan)
+    : Expression(NodeKind::SUBSCRIPT_EXPRESSION, sourceSpan),
+      base(std::move(baseExpression)), index(std::move(indexExpression)),
+      leftBracketSpan(leftBracket), rightBracketSpan(rightBracket)
+{
+}
+
 ErrorExpression::ErrorExpression(SourceSpan sourceSpan)
     : Expression(NodeKind::ERROR_EXPRESSION, sourceSpan)
 {
@@ -87,13 +97,24 @@ ParameterDeclaration::ParameterDeclaration(
 {
 }
 
+ArrayDeclarator::ArrayDeclarator(
+    ExpressionPtr lengthExpression, SourceSpan leftBracket,
+    SourceSpan rightBracket, SourceSpan sourceSpan)
+    : length(std::move(lengthExpression)),
+      leftBracketSpan(leftBracket), rightBracketSpan(rightBracket),
+      span(sourceSpan)
+{
+}
+
 VariableDeclaration::VariableDeclaration(
     TypeSpecifier variableType, std::string variableName,
     SourceSpan variableNameSpan, ExpressionPtr init,
-    SourceSpan sourceSpan)
+    SourceSpan sourceSpan,
+    std::unique_ptr<ArrayDeclarator> arrayDeclarator)
     : Declaration(NodeKind::VARIABLE_DECLARATION, sourceSpan),
       type(variableType), name(std::move(variableName)),
-      nameSpan(variableNameSpan), initializer(std::move(init))
+      nameSpan(variableNameSpan), array(std::move(arrayDeclarator)),
+      initializer(std::move(init))
 {
 }
 
@@ -226,6 +247,7 @@ const char *nodeKindName(NodeKind kind) noexcept
     case NodeKind::ASSIGNMENT_EXPRESSION: return "ASSIGNMENT_EXPRESSION";
     case NodeKind::CAST_EXPRESSION: return "CAST_EXPRESSION";
     case NodeKind::CALL_EXPRESSION: return "CALL_EXPRESSION";
+    case NodeKind::SUBSCRIPT_EXPRESSION: return "SUBSCRIPT_EXPRESSION";
     case NodeKind::ERROR_EXPRESSION: return "ERROR_EXPRESSION";
     }
     return "UNKNOWN";

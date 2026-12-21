@@ -231,14 +231,11 @@ private:
         (void)match(TokenKind::RIGHT_PAREN);
     }
 
-    void skipUnsupportedArraySuffix()
+    void skipArraySuffix()
     {
         if (!check(TokenKind::LEFT_BRACKET))
             return;
 
-        report("E_PARSE_ARRAY_NOT_SUPPORTED",
-               "array declarations are not part of v1.0 Core",
-               peek().span);
         int depth = 0;
         while (!check(TokenKind::END_OF_FILE))
         {
@@ -257,6 +254,103 @@ private:
                 break;
             advance();
         }
+    }
+
+    void skipArrayInitializer()
+    {
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        int braceDepth = 0;
+        while (!check(TokenKind::END_OF_FILE))
+        {
+            if (check(TokenKind::SEMICOLON) &&
+                parenDepth == 0 && bracketDepth == 0 && braceDepth == 0)
+            {
+                return;
+            }
+            if (check(TokenKind::RIGHT_BRACE) &&
+                parenDepth == 0 && bracketDepth == 0 && braceDepth == 0)
+            {
+                return;
+            }
+
+            if (check(TokenKind::LEFT_PAREN))
+                ++parenDepth;
+            else if (check(TokenKind::RIGHT_PAREN) && parenDepth > 0)
+                --parenDepth;
+            else if (check(TokenKind::LEFT_BRACKET))
+                ++bracketDepth;
+            else if (check(TokenKind::RIGHT_BRACKET) && bracketDepth > 0)
+                --bracketDepth;
+            else if (check(TokenKind::LEFT_BRACE))
+                ++braceDepth;
+            else if (check(TokenKind::RIGHT_BRACE) && braceDepth > 0)
+                --braceDepth;
+            advance();
+        }
+    }
+
+    std::unique_ptr<ArrayDeclarator> parseArrayDeclarator()
+    {
+        const Token leftBracket = advance();
+        ExpressionPtr length;
+        SourceSpan rightBracketSpan = peek().span;
+        SourcePosition end = leftBracket.span.end;
+
+        if (check(TokenKind::RIGHT_BRACKET))
+        {
+            report("E_PARSE_ARRAY_LENGTH_MISSING",
+                   "array length expression is missing",
+                   peek().span);
+            const Token rightBracket = advance();
+            rightBracketSpan = rightBracket.span;
+            end = rightBracket.span.end;
+            length = std::make_unique<ErrorExpression>(
+                spanTo(leftBracket.span.end, rightBracket.span.start));
+        }
+        else if (!isExpressionStart(peek().kind))
+        {
+            report("E_PARSE_ARRAY_LENGTH_MISSING",
+                   "array length expression is missing",
+                   peek().span);
+            rightBracketSpan = peek().span;
+            length = std::make_unique<ErrorExpression>(peek().span);
+            if (check(TokenKind::RIGHT_BRACKET))
+            {
+                const Token rightBracket = advance();
+                rightBracketSpan = rightBracket.span;
+                end = rightBracket.span.end;
+            }
+            else
+            {
+                report("E_PARSE_ARRAY_CLOSE_EXPECTED",
+                       "expected ']' after array length expression",
+                       peek().span);
+                end = length->span.end;
+            }
+        }
+        else
+        {
+            length = parseExpression();
+            end = length->span.end;
+            if (check(TokenKind::RIGHT_BRACKET))
+            {
+                const Token rightBracket = advance();
+                rightBracketSpan = rightBracket.span;
+                end = rightBracket.span.end;
+            }
+            else
+            {
+                rightBracketSpan = peek().span;
+                report("E_PARSE_ARRAY_CLOSE_EXPECTED",
+                       "expected ']' after array length expression",
+                       peek().span);
+            }
+        }
+
+        return std::make_unique<ArrayDeclarator>(
+            std::move(length), leftBracket.span, rightBracketSpan,
+            spanTo(leftBracket.span.start, end));
     }
 
     DeclarationPtr parseExternalDeclaration()
@@ -290,6 +384,15 @@ private:
 
             (void)advance();
             parseParameterList(signature);
+
+            if (check(TokenKind::LEFT_BRACKET))
+            {
+                report("E_PARSE_ARRAY_RETURN_NOT_SUPPORTED",
+                       "array return declarations are not supported",
+                       peek().span);
+                while (check(TokenKind::LEFT_BRACKET))
+                    skipArraySuffix();
+            }
 
             if (check(TokenKind::LEFT_BRACE))
             {
@@ -375,6 +478,14 @@ private:
             }
 
             const Token name = advance();
+            if (check(TokenKind::LEFT_BRACKET))
+            {
+                report("E_PARSE_ARRAY_PARAMETER_NOT_SUPPORTED",
+                       "array parameters are not supported",
+                       peek().span);
+                while (check(TokenKind::LEFT_BRACKET))
+                    skipArraySuffix();
+            }
             signature.parameters.push_back(
                 std::make_unique<ParameterDeclaration>(
                     type, name.lexeme, name.span,
@@ -416,25 +527,48 @@ private:
         bool consumeSemicolon, bool requireInitializer,
         bool topLevel)
     {
+        std::unique_ptr<ArrayDeclarator> array;
         ExpressionPtr initializer;
-        if (match(TokenKind::ASSIGN))
-            initializer = parseExpression();
-        else if (requireInitializer)
-        {
-            report("E_PARSE_FOR_DECLARATION_INITIALIZER",
-                   "for-loop declaration requires an initializer",
-                   peek().span);
-        }
-
-        SourcePosition end =
-            initializer ? initializer->span.end : name.span.end;
+        SourcePosition end = name.span.end;
 
         if (check(TokenKind::LEFT_BRACKET))
         {
-            skipUnsupportedArraySuffix();
-            if (consumeSemicolon && check(TokenKind::SEMICOLON))
-                end = advance().span.end;
-            return nullptr;
+            array = parseArrayDeclarator();
+            end = array->span.end;
+
+            if (check(TokenKind::LEFT_BRACKET))
+            {
+                report("E_PARSE_ARRAY_MULTIDIMENSIONAL",
+                       "multidimensional arrays are not supported",
+                       peek().span);
+                while (check(TokenKind::LEFT_BRACKET))
+                    skipArraySuffix();
+                end = peek().span.start;
+            }
+
+            if (check(TokenKind::ASSIGN))
+            {
+                const Token assign = advance();
+                report("E_PARSE_ARRAY_INITIALIZER_NOT_SUPPORTED",
+                       "array declarations cannot have initializers",
+                       assign.span);
+                skipArrayInitializer();
+                end = peek().span.start;
+            }
+        }
+        else
+        {
+            if (match(TokenKind::ASSIGN))
+            {
+                initializer = parseExpression();
+                end = initializer->span.end;
+            }
+            else if (requireInitializer)
+            {
+                report("E_PARSE_FOR_DECLARATION_INITIALIZER",
+                       "for-loop declaration requires an initializer",
+                       peek().span);
+            }
         }
 
         if (consumeSemicolon)
@@ -451,7 +585,7 @@ private:
 
         return std::make_unique<VariableDeclaration>(
             type, name.lexeme, name.span, std::move(initializer),
-            spanTo(type.span.start, end));
+            spanTo(type.span.start, end), std::move(array));
     }
 
     std::unique_ptr<BlockStatement> parseBlock()
@@ -963,13 +1097,76 @@ private:
 
             if (check(TokenKind::LEFT_BRACKET))
             {
-                report("E_PARSE_ARRAY_NOT_SUPPORTED",
-                       "array subscripting is not part of v1.0 Core",
-                       peek().span);
+                if (expression->kind == NodeKind::SUBSCRIPT_EXPRESSION)
+                {
+                    report("E_PARSE_ARRAY_MULTIDIMENSIONAL",
+                           "multidimensional arrays are not supported",
+                           peek().span);
+                    skipUnsupportedBrackets();
+                    continue;
+                }
+
+                const Token leftBracket = advance();
                 const SourcePosition start = expression->span.start;
-                skipUnsupportedBrackets();
-                expression = std::make_unique<ErrorExpression>(
-                    spanTo(start, peek().span.start));
+                ExpressionPtr index;
+                SourceSpan rightBracketSpan = peek().span;
+                SourcePosition end = leftBracket.span.end;
+
+                if (check(TokenKind::RIGHT_BRACKET))
+                {
+                    report("E_PARSE_ARRAY_LENGTH_MISSING",
+                           "array subscript expression is missing",
+                           peek().span);
+                    const Token rightBracket = advance();
+                    rightBracketSpan = rightBracket.span;
+                    end = rightBracket.span.end;
+                    index = std::make_unique<ErrorExpression>(
+                        spanTo(leftBracket.span.end, rightBracket.span.start));
+                }
+                else if (!isExpressionStart(peek().kind))
+                {
+                    report("E_PARSE_ARRAY_LENGTH_MISSING",
+                           "array subscript expression is missing",
+                           peek().span);
+                    rightBracketSpan = peek().span;
+                    index = std::make_unique<ErrorExpression>(peek().span);
+                    if (check(TokenKind::RIGHT_BRACKET))
+                    {
+                        const Token rightBracket = advance();
+                        rightBracketSpan = rightBracket.span;
+                        end = rightBracket.span.end;
+                    }
+                    else
+                    {
+                        report("E_PARSE_ARRAY_CLOSE_EXPECTED",
+                               "expected ']' after array subscript expression",
+                               peek().span);
+                        end = index->span.end;
+                    }
+                }
+                else
+                {
+                    index = parseExpression();
+                    end = index->span.end;
+                    if (check(TokenKind::RIGHT_BRACKET))
+                    {
+                        const Token rightBracket = advance();
+                        rightBracketSpan = rightBracket.span;
+                        end = rightBracket.span.end;
+                    }
+                    else
+                    {
+                        rightBracketSpan = peek().span;
+                        report("E_PARSE_ARRAY_CLOSE_EXPECTED",
+                               "expected ']' after array subscript expression",
+                               peek().span);
+                    }
+                }
+
+                expression = std::make_unique<SubscriptExpression>(
+                    std::move(expression), std::move(index),
+                    leftBracket.span, rightBracketSpan,
+                    spanTo(start, end));
                 continue;
             }
 

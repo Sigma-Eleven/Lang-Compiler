@@ -38,6 +38,7 @@ enum class NodeKind
     ASSIGNMENT_EXPRESSION,
     CAST_EXPRESSION,
     CALL_EXPRESSION,
+    SUBSCRIPT_EXPRESSION,
     ERROR_EXPRESSION
 };
 
@@ -200,6 +201,18 @@ struct CallExpression final : Expression
                    SourceSpan sourceSpan);
 };
 
+struct SubscriptExpression final : Expression
+{
+    ExpressionPtr base;
+    ExpressionPtr index;
+    SourceSpan leftBracketSpan;
+    SourceSpan rightBracketSpan;
+
+    SubscriptExpression(ExpressionPtr baseExpression, ExpressionPtr indexExpression,
+                        SourceSpan leftBracket, SourceSpan rightBracket,
+                        SourceSpan sourceSpan);
+};
+
 // Parser-only recovery placeholder. A tree containing this node is never a
 // successful parse because the corresponding parse result has diagnostics.
 struct ErrorExpression final : Expression
@@ -217,16 +230,29 @@ struct ParameterDeclaration final : Declaration
                          SourceSpan parameterNameSpan, SourceSpan sourceSpan);
 };
 
+struct ArrayDeclarator
+{
+    ExpressionPtr length;
+    SourceSpan leftBracketSpan;
+    SourceSpan rightBracketSpan;
+    SourceSpan span;
+
+    ArrayDeclarator(ExpressionPtr lengthExpression, SourceSpan leftBracket,
+                    SourceSpan rightBracket, SourceSpan sourceSpan);
+};
+
 struct VariableDeclaration final : Declaration
 {
     TypeSpecifier type;
     std::string name;
     SourceSpan nameSpan;
+    std::unique_ptr<ArrayDeclarator> array;
     ExpressionPtr initializer;
 
     VariableDeclaration(TypeSpecifier variableType, std::string variableName,
                         SourceSpan variableNameSpan, ExpressionPtr init,
-                        SourceSpan sourceSpan);
+                        SourceSpan sourceSpan,
+                        std::unique_ptr<ArrayDeclarator> arrayDeclarator = nullptr);
 };
 
 struct FunctionSignature

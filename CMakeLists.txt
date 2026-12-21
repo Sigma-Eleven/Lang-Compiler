@@ -195,8 +195,8 @@ if(BUILD_TESTING)
     add_test(NAME test_value_state COMMAND $<TARGET_FILE:value_state_tests>)
     set_tests_properties(test_value_state PROPERTIES TIMEOUT 30)
 
-    # Kept as an independent target while the existing CI still freezes CTest
-    # registration at its eight legacy DSL tests.
+    # cfront component tests remain independent executables. Parser tests are
+    # registered with CTest so the array grammar is exercised in normal runs.
     add_executable(cfront_lexer_tests tests/cfront_lexer_tests.cpp)
     target_link_libraries(cfront_lexer_tests PRIVATE cfront_lexer)
     set_target_properties(cfront_lexer_tests PROPERTIES
@@ -208,6 +208,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_parser_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_parser COMMAND $<TARGET_FILE:cfront_parser_tests>)
+    set_tests_properties(test_cfront_parser PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_semantic_tests tests/cfront_semantic_tests.cpp)
     target_link_libraries(cfront_semantic_tests PRIVATE cfront_semantic)
