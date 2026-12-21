@@ -407,6 +407,9 @@ SemanticType SemanticAnalysisContext::analyzeExpression(
         return analyzeCast(*cast);
     if (const auto *call = dynamic_cast<const CallExpression *>(&expression))
         return analyzeCall(*call);
+    if (const auto *subscript =
+            dynamic_cast<const SubscriptExpression *>(&expression))
+        return analyzeSubscript(*subscript);
 
     if (dynamic_cast<const ErrorExpression *>(&expression) != nullptr)
     {
@@ -495,10 +498,160 @@ SemanticType SemanticAnalysisContext::analyzeIdentifier(
     else
     {
         info.type = symbol.type;
+        if (isArrayType(symbol.type))
+        {
+            report("E_SEM_ARRAY_AS_SCALAR",
+                   "array '" + identifier.name +
+                       "' cannot be used as a scalar expression",
+                   identifier.span);
+            info.isLValue = false;
+            storeExpressionInfo(identifier, std::move(info));
+            return SemanticType::errorType();
+        }
         info.isLValue = !isErrorType(symbol.type);
     }
     storeExpressionInfo(identifier, std::move(info));
     return info.type;
+}
+
+SemanticType SemanticAnalysisContext::analyzeSubscript(
+    const SubscriptExpression &subscript)
+{
+    ExpressionInfo result;
+    std::optional<SymbolId> arrayId;
+    SemanticType elementType = SemanticType::errorType();
+
+    if (!subscript.base || !subscript.index)
+    {
+        report("E_SEM_INVALID_AST",
+               "subscript expression has a null child",
+               subscript.span);
+        result.type = SemanticType::errorType();
+        storeExpressionInfo(subscript, std::move(result));
+        return result.type;
+    }
+
+    if (const auto *identifier =
+            dynamic_cast<const IdentifierExpression *>(subscript.base.get()))
+    {
+        const std::optional<SymbolId> symbolId =
+            model_.symbolTable().lookup(identifier->name);
+        ExpressionInfo baseInfo;
+        if (!symbolId)
+        {
+            report("E_SEM_UNDECLARED_IDENTIFIER",
+                   "use of undeclared identifier '" +
+                       identifier->name + "'",
+                   identifier->span);
+            baseInfo.type = SemanticType::errorType();
+        }
+        else
+        {
+            const Symbol &symbol =
+                model_.symbolTable().symbol(*symbolId);
+            baseInfo.referencedSymbol = *symbolId;
+            baseInfo.type = symbol.type;
+            baseInfo.isLValue = false;
+            if (isArrayType(symbol.type))
+            {
+                arrayId = *symbolId;
+                elementType = arrayElementType(symbol.type);
+            }
+            else if (!isErrorType(symbol.type))
+            {
+                report("E_SEM_ARRAY_BASE_NOT_ARRAY",
+                       "subscript base must be an array variable",
+                       subscript.base->span);
+            }
+        }
+        storeExpressionInfo(*subscript.base, std::move(baseInfo));
+    }
+    else
+    {
+        (void)analyzeExpression(*subscript.base);
+        report("E_SEM_ARRAY_BASE_NOT_ARRAY",
+               "subscript base must be an array variable",
+               subscript.base->span);
+    }
+
+    SemanticType indexType = SemanticType::errorType();
+    if (const auto *identifier =
+            dynamic_cast<const IdentifierExpression *>(subscript.index.get()))
+    {
+        const std::optional<SymbolId> symbolId =
+            model_.symbolTable().lookup(identifier->name);
+        if (symbolId &&
+            isArrayType(model_.symbolTable().symbol(*symbolId).type))
+        {
+            ExpressionInfo indexInfo;
+            indexInfo.referencedSymbol = *symbolId;
+            indexInfo.type =
+                model_.symbolTable().symbol(*symbolId).type;
+            indexInfo.isLValue = false;
+            indexType = indexInfo.type;
+            storeExpressionInfo(*subscript.index, std::move(indexInfo));
+        }
+        else
+        {
+            indexType = analyzeExpression(*subscript.index);
+        }
+    }
+    else
+    {
+        indexType = analyzeExpression(*subscript.index);
+    }
+
+    bool indexValid = false;
+    if (!isErrorType(indexType))
+    {
+        if (indexType.kind != SemanticTypeKind::INT &&
+            indexType.kind != SemanticTypeKind::CHAR)
+        {
+            report("E_SEM_ARRAY_INDEX_NOT_INTEGER",
+                   "array subscript must have integer type",
+                   subscript.index->span);
+        }
+        else
+        {
+            indexValid = applyImplicitConversion(
+                *subscript.index, SemanticType::intType(),
+                "E_SEM_ARRAY_INDEX_NOT_INTEGER",
+                subscript.index->span, false);
+        }
+    }
+
+    if (arrayId && indexValid)
+    {
+        result.type = elementType;
+        result.isLValue = true;
+        result.arrayAccess = ArrayAccessInfo{*arrayId};
+
+        const ExpressionInfo &indexInfo =
+            model_.expressionInfo(*subscript.index);
+        const ConstantValue converted = convertConstant(
+            indexInfo.constantValue, indexInfo.type,
+            SemanticType::intType());
+        if (const auto *constant =
+                std::get_if<std::int64_t>(&converted))
+        {
+            const Symbol &array = model_.symbolTable().symbol(*arrayId);
+            const std::uint64_t length = arrayLength(array.type);
+            if (*constant < 0 ||
+                static_cast<std::uint64_t>(*constant) >= length)
+            {
+                report("E_SEM_ARRAY_INDEX_OUT_OF_BOUNDS",
+                       "constant array subscript is out of bounds",
+                       subscript.index->span);
+            }
+        }
+    }
+    else
+    {
+        result.type = SemanticType::errorType();
+    }
+
+    storeExpressionInfo(subscript, std::move(result));
+    return model_.expressionInfo(subscript).type;
 }
 
 SemanticType SemanticAnalysisContext::analyzeUnary(
@@ -752,9 +905,54 @@ SemanticType SemanticAnalysisContext::analyzeBinary(
 SemanticType SemanticAnalysisContext::analyzeAssignment(
     const AssignmentExpression &assignment)
 {
-    const SemanticType targetType = analyzeExpression(*assignment.target);
+    if (!assignment.target || !assignment.value)
+    {
+        report("E_SEM_INVALID_AST",
+               "assignment expression has a null child",
+               assignment.span);
+        ExpressionInfo result;
+        result.type = SemanticType::errorType();
+        storeExpressionInfo(assignment, std::move(result));
+        return result.type;
+    }
+
+    bool wholeArrayTarget = false;
+    SemanticType targetType = SemanticType::errorType();
+    if (const auto *identifier =
+            dynamic_cast<const IdentifierExpression *>(assignment.target.get()))
+    {
+        const std::optional<SymbolId> symbolId =
+            model_.symbolTable().lookup(identifier->name);
+        if (symbolId)
+        {
+            const Symbol &symbol =
+                model_.symbolTable().symbol(*symbolId);
+            if (isArrayType(symbol.type))
+            {
+                ExpressionInfo targetInfo;
+                targetInfo.referencedSymbol = *symbolId;
+                targetInfo.type = symbol.type;
+                targetInfo.isLValue = false;
+                storeExpressionInfo(*assignment.target, std::move(targetInfo));
+                targetType = symbol.type;
+                wholeArrayTarget = true;
+                report("E_SEM_ARRAY_WHOLE_ASSIGNMENT",
+                       "arrays cannot be assigned as whole objects",
+                       assignment.target->span);
+            }
+        }
+    }
+    if (!wholeArrayTarget)
+        targetType = analyzeExpression(*assignment.target);
     const SemanticType valueType = analyzeExpression(*assignment.value);
     ExpressionInfo result;
+
+    if (wholeArrayTarget)
+    {
+        result.type = SemanticType::errorType();
+        storeExpressionInfo(assignment, std::move(result));
+        return result.type;
+    }
 
     const ExpressionInfo &targetInfo =
         model_.expressionInfo(*assignment.target);

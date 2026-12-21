@@ -113,6 +113,14 @@ const VariableDeclaration &localDeclarationAt(
     return *statement.declaration;
 }
 
+const Statement &statementAt(
+    const BlockStatement &block, std::size_t index, const std::string &label)
+{
+    check(index < block.statements.size(),
+          label + ": statement index out of range");
+    return *block.statements[index];
+}
+
 const Expression &expressionStatementAt(
     const FunctionDefinition &function, std::size_t statementIndex,
     const std::string &label)
@@ -713,6 +721,407 @@ void testFloatConversionBoundaries()
         requireError(entry.first, entry.second, "invalid float conversion");
 }
 
+void testArrayTypesLengthsAndMetadata()
+{
+    Fixture fixture = analyzeSource(
+        "int globalInt[2 + 3 * 4];\n"
+        "float globalFloat['A'];\n"
+        "char globalChar[(int)2.9];\n"
+        "char globalMax[65536];\n"
+        "char globalMin[1];\n"
+        "int f(char index) {\n"
+        "  int localInt[8];\n"
+        "  float localFloat[1];\n"
+        "  char localChar[4];\n"
+        "  for (int loopArray[5]; ; ) break;\n"
+        "  localInt[index] = 7;\n"
+        "  localFloat[0] = 1;\n"
+        "  return localInt[index];\n"
+        "}\n");
+    requireSuccess(fixture, "array types and metadata");
+    const SemanticModel &model = *fixture.semantic.model;
+    const SymbolTable &table = model.symbolTable();
+
+    const auto globalType = [&](std::size_t index) -> SemanticType
+    {
+        const VariableDeclaration &declaration =
+            asNode<VariableDeclaration>(
+                fixture.parsed.translationUnit->declarations[index].get(),
+                "global array declaration");
+        return table.symbol(*model.declarationSymbol(declaration)).type;
+    };
+    check(globalType(0) ==
+                  SemanticType::arrayType(SemanticTypeKind::INT, 14) &&
+              globalType(1) ==
+                  SemanticType::arrayType(SemanticTypeKind::FLOAT, 65) &&
+              globalType(2) ==
+                  SemanticType::arrayType(SemanticTypeKind::CHAR, 2) &&
+              globalType(3) ==
+                  SemanticType::arrayType(SemanticTypeKind::CHAR, 65536) &&
+              globalType(4) ==
+                  SemanticType::arrayType(SemanticTypeKind::CHAR, 1),
+          "global array element kinds or lengths mismatch");
+
+    const VariableDeclaration &globalInt = asNode<VariableDeclaration>(
+        fixture.parsed.translationUnit->declarations[0].get(),
+        "globalInt");
+    const ExpressionInfo &intLengthInfo =
+        model.expressionInfo(*globalInt.array->length);
+    check(intLengthInfo.type == SemanticType::intType() &&
+              intLengthInfo.constantValue == ConstantValue{std::int64_t{14}},
+          "array length expression must preserve constant evaluation");
+
+    const VariableDeclaration &globalFloat = asNode<VariableDeclaration>(
+        fixture.parsed.translationUnit->declarations[1].get(),
+        "globalFloat");
+    const ExpressionInfo &charLengthInfo =
+        model.expressionInfo(*globalFloat.array->length);
+    check(charLengthInfo.implicitConversion ==
+                  ImplicitConversionKind::CHAR_TO_INT &&
+              charLengthInfo.convertedType == SemanticType::intType(),
+          "char array length must record CHAR_TO_INT conversion");
+
+    const FunctionDefinition &function = functionAt(fixture, 5, "array f");
+    const SemanticModel &constModel = model;
+    const auto localId = [&](std::size_t statementIndex) -> SymbolId
+    {
+        return *constModel.declarationSymbol(
+            localDeclarationAt(function, statementIndex, "local array"));
+    };
+    check(table.symbol(localId(0)).type ==
+                  SemanticType::arrayType(SemanticTypeKind::INT, 8) &&
+              table.symbol(localId(1)).type ==
+                  SemanticType::arrayType(SemanticTypeKind::FLOAT, 1) &&
+              table.symbol(localId(2)).type ==
+                  SemanticType::arrayType(SemanticTypeKind::CHAR, 4),
+          "local array metadata mismatch");
+
+    const ForStatement &loop = asNode<ForStatement>(
+        &statementAt(*function.body, 3, "array for loop"),
+        "array for loop");
+    const VariableDeclaration &loopArray =
+        *loop.initializer.declaration;
+    const SymbolId loopArrayId = *model.declarationSymbol(loopArray);
+    check(loop.initializer.kind == ForInitializer::Kind::DECLARATION &&
+              table.symbol(loopArrayId).kind == SymbolKind::LOCAL_VARIABLE &&
+              table.symbol(loopArrayId).type ==
+                  SemanticType::arrayType(SemanticTypeKind::INT, 5) &&
+              table.symbol(loopArrayId).ownerFunction ==
+                  *model.declarationSymbol(function),
+          "for array declaration metadata mismatch");
+
+    const AssignmentExpression &intStore = asNode<AssignmentExpression>(
+        &expressionStatementAt(function, 4, "array element store"),
+        "array element store");
+    const SubscriptExpression &intSubscript =
+        asNode<SubscriptExpression>(intStore.target.get(), "int subscript");
+    const ExpressionInfo &intSubscriptInfo =
+        model.expressionInfo(intSubscript);
+    check(intSubscriptInfo.type == SemanticType::intType() &&
+              intSubscriptInfo.isLValue &&
+              intSubscriptInfo.arrayAccess &&
+              intSubscriptInfo.arrayAccess->arraySymbol == localId(0) &&
+              !intSubscriptInfo.referencedSymbol,
+          "array element read must be a typed lvalue tied to the array symbol");
+    const ExpressionInfo &charIndexInfo =
+        model.expressionInfo(*intSubscript.index);
+    check(charIndexInfo.implicitConversion ==
+                  ImplicitConversionKind::CHAR_TO_INT &&
+              charIndexInfo.convertedType == SemanticType::intType(),
+          "char subscript must be widened to int");
+    check(model.expressionInfo(intStore).type == SemanticType::intType() &&
+              !model.expressionInfo(intStore).isLValue,
+          "array element assignment result metadata mismatch");
+
+    const AssignmentExpression &floatStore = asNode<AssignmentExpression>(
+        &expressionStatementAt(function, 5, "float array element store"),
+        "float array element store");
+    check(model.expressionInfo(*floatStore.target).type ==
+                  SemanticType::floatType() &&
+              model.expressionInfo(floatStore).type ==
+                  SemanticType::floatType() &&
+              model.expressionInfo(*floatStore.value).implicitConversion ==
+                  ImplicitConversionKind::INT_TO_FLOAT,
+          "array element assignment must reuse scalar conversion rules");
+}
+
+void testArrayLengthAndElementDiagnostics()
+{
+    const std::pair<const char *, const char *> invalid[]{{
+        "int a[0];", "E_SEM_ARRAY_LENGTH_RANGE"},{
+        "int a[65537];", "E_SEM_ARRAY_LENGTH_RANGE"},{
+        "int a[-1];", "E_SEM_ARRAY_LENGTH_RANGE"},{
+        "int a[1.0];", "E_SEM_ARRAY_LENGTH_TYPE"},{
+        "int n; int a[n];", "E_SEM_ARRAY_LENGTH_NOT_CONSTANT"},{
+        "int f() { int a[f()]; return 0; }",
+        "E_SEM_ARRAY_LENGTH_NOT_CONSTANT"},{
+        "int n; int a[(n = 2)];",
+        "E_SEM_ARRAY_LENGTH_NOT_CONSTANT"},{
+        "int a[1 / 0];", "E_SEM_ARRAY_LENGTH_NOT_CONSTANT"},{
+        "int a[9223372036854775807 + 1];",
+        "E_SEM_ARRAY_LENGTH_NOT_CONSTANT"},{
+        "int a[-9223372036854775808 / -1];",
+        "E_SEM_ARRAY_LENGTH_NOT_CONSTANT"},{
+        "void a[2];", "E_SEM_ARRAY_ELEMENT_TYPE"},{
+        "int f() { void a[2]; return 0; }",
+        "E_SEM_ARRAY_ELEMENT_TYPE"}
+    };
+    for (const auto &entry : invalid)
+        requireError(entry.first, entry.second, "invalid array declaration");
+
+    Fixture multiple = analyzeSource(
+        "int badRange[0];\n"
+        "int n;\n"
+        "int badConstant[n];\n"
+        "void badElement[2];\n"
+        "int stillAnalyzed[4];\n");
+    check(!multiple.semantic.success && multiple.semantic.model == nullptr &&
+              hasDiagnostic(multiple.semantic,
+                            "E_SEM_ARRAY_LENGTH_RANGE") &&
+              hasDiagnostic(multiple.semantic,
+                            "E_SEM_ARRAY_LENGTH_NOT_CONSTANT") &&
+              hasDiagnostic(multiple.semantic,
+                            "E_SEM_ARRAY_ELEMENT_TYPE"),
+          "semantic analysis must continue collecting independent array errors");
+}
+
+void testArraySubscriptsAndIndexDiagnostics()
+{
+    Fixture fixture = analyzeSource(
+        "float fa[4];\n"
+        "int ia[4];\n"
+        "int f(float x, char ci, int i) {\n"
+        "  fa[ci] = 2;\n"
+        "  fa[(int)x] = 3;\n"
+        "  ia[i + 1] = ci;\n"
+        "  ia[(char)2] = 4;\n"
+        "  return ia[i];\n"
+        "}\n");
+    requireSuccess(fixture, "array subscript conversions");
+    const SemanticModel &model = *fixture.semantic.model;
+    const FunctionDefinition &function = functionAt(fixture, 2, "subscript f");
+    const AssignmentExpression &charIndexStore =
+        asNode<AssignmentExpression>(
+            &expressionStatementAt(function, 0, "fa[ci]"),
+            "fa[ci]");
+    const SubscriptExpression &charIndexed =
+        asNode<SubscriptExpression>(charIndexStore.target.get(), "fa[ci]");
+    check(model.expressionInfo(charIndexed).type ==
+                  SemanticType::floatType() &&
+              model.expressionInfo(*charIndexed.index).implicitConversion ==
+                  ImplicitConversionKind::CHAR_TO_INT &&
+              model.expressionInfo(*charIndexStore.value).implicitConversion ==
+                  ImplicitConversionKind::INT_TO_FLOAT &&
+              model.expressionInfo(charIndexStore).type ==
+                  SemanticType::floatType(),
+          "char index and float element assignment conversion mismatch");
+
+    const AssignmentExpression &castIndexStore =
+        asNode<AssignmentExpression>(
+            &expressionStatementAt(function, 1, "fa[(int)x]"),
+            "fa[(int)x]");
+    const SubscriptExpression &castIndexed =
+        asNode<SubscriptExpression>(castIndexStore.target.get(), "fa cast index");
+    check(model.expressionInfo(*castIndexed.index).type ==
+                  SemanticType::intType() &&
+              castIndexed.index->kind == NodeKind::CAST_EXPRESSION,
+          "explicit float-to-int cast must be accepted as a dynamic index");
+
+    const ReturnStatement &returned = asNode<ReturnStatement>(
+        &statementAt(*function.body, 4, "dynamic array return"),
+        "dynamic array return");
+    check(model.expressionInfo(*returned.value).type ==
+                  SemanticType::intType() &&
+              model.expressionInfo(*returned.value).isLValue,
+          "dynamic array read type/lvalue mismatch");
+
+    Fixture nonFoldable = analyzeSource(
+        "int f() {\n"
+        "  int a[2];\n"
+        "  int x = a[9223372036854775807 + 1];\n"
+        "  return a[1 / 0];\n"
+        "}\n");
+    requireSuccess(nonFoldable,
+                   "unsafe constant folding must remain dynamic");
+
+    const std::pair<const char *, const char *> invalid[]{
+        {"int f() { int a[2]; return a[1.0]; }",
+         "E_SEM_ARRAY_INDEX_NOT_INTEGER"},
+        {"int f() { int a[2]; int b[2]; return a[b]; }",
+         "E_SEM_ARRAY_INDEX_NOT_INTEGER"},
+        {"void g() {} int f() { int a[2]; return a[g()]; }",
+         "E_SEM_ARRAY_INDEX_NOT_INTEGER"},
+        {"int f() { int a[3]; return a[-1]; }",
+         "E_SEM_ARRAY_INDEX_OUT_OF_BOUNDS"},
+        {"int f() { int a[3]; return a[3]; }",
+         "E_SEM_ARRAY_INDEX_OUT_OF_BOUNDS"},
+        {"int f() { int a[3]; return a[1 + 2]; }",
+         "E_SEM_ARRAY_INDEX_OUT_OF_BOUNDS"},
+        {"int f() { int a[3]; return a[(int)3.9]; }",
+         "E_SEM_ARRAY_INDEX_OUT_OF_BOUNDS"},
+        {"int f() { int a[3]; return a[-9223372036854775808]; }",
+         "E_SEM_ARRAY_INDEX_OUT_OF_BOUNDS"},
+        {"int f() { int a[2]; a[0] = 1.5; return 0; }",
+         "E_SEM_INCOMPATIBLE_ASSIGNMENT"}
+    };
+    for (const auto &entry : invalid)
+        requireError(entry.first, entry.second, "invalid array subscript");
+}
+
+void testArrayMisuseDiagnostics()
+{
+    const std::pair<const char *, const char *> invalid[]{
+        {"void f() { int a[2]; a = 1; }",
+         "E_SEM_ARRAY_WHOLE_ASSIGNMENT"},
+        {"int f() { int a[2]; int x = a; return x; }",
+         "E_SEM_ARRAY_AS_SCALAR"},
+        {"int f() { int a[2]; return a + 1; }",
+         "E_SEM_ARRAY_AS_SCALAR"},
+        {"void g(int x); void f() { int a[2]; g(a); }",
+         "E_SEM_ARRAY_AS_SCALAR"},
+        {"int f() { int a[2]; return a; }",
+         "E_SEM_ARRAY_AS_SCALAR"},
+        {"int f() { int x; return x[0]; }",
+         "E_SEM_ARRAY_BASE_NOT_ARRAY"},
+        {"int g() { return 1; } int f() { return g()[0]; }",
+         "E_SEM_ARRAY_BASE_NOT_ARRAY"}
+    };
+    for (const auto &entry : invalid)
+        requireError(entry.first, entry.second, "array misuse");
+}
+
+void testArrayScopesAndShadowing()
+{
+    Fixture fixture = analyzeSource(
+        "int a[4];\n"
+        "int f() {\n"
+        "  int outer[2];\n"
+        "  { float outer[3]; outer[1] = 2; }\n"
+        "  { char a[2]; a[0] = 'x'; }\n"
+        "  for (int i = 0; i < 1; i = i + 1) {\n"
+        "    int loopArray[1];\n"
+        "    loopArray[0] = i;\n"
+        "  }\n"
+        "  return outer[1];\n"
+        "}\n");
+    requireSuccess(fixture, "array scopes and shadowing");
+    const SemanticModel &model = *fixture.semantic.model;
+    std::unordered_set<SymbolId> arrayIds;
+    std::unordered_set<SymbolId> outerIds;
+    for (const Symbol &symbol : model.symbolTable().symbols())
+    {
+        if (!isArrayType(symbol.type))
+            continue;
+        check(arrayIds.insert(symbol.id).second,
+              "shadowing arrays must keep distinct SymbolIds");
+        if (symbol.name == "outer")
+            outerIds.insert(symbol.id);
+    }
+    check(arrayIds.size() == 5 && outerIds.size() == 2,
+          "expected global, outer, shadowed outer, shadowed a and loop arrays");
+    check(!model.symbolTable().lookup("i").has_value() &&
+              !model.symbolTable().lookup("loopArray").has_value(),
+          "for-scoped array declarations must not escape their scope");
+}
+
+void testArrayMemoryBudgets()
+{
+    std::string globalExact;
+    for (int i = 0; i < 16; ++i)
+        globalExact += "int g" + std::to_string(i) + "[65536];\n";
+    Fixture globalFixture = analyzeSource(globalExact);
+    requireSuccess(globalFixture, "exact 8 MiB global arrays");
+    Fixture globalWithScalar =
+        analyzeSource(globalExact + "int scalarGlobal;\n");
+    requireSuccess(globalWithScalar,
+                   "global scalar is excluded from array budget");
+    requireError(globalExact + "char overflow[1];\n",
+                 "E_SEM_ARRAY_MEMORY_LIMIT",
+                 "global arrays over 8 MiB");
+
+    Fixture localExact = analyzeSource(
+        "int f() { int a[65536]; float b[65536]; int scalar; return 0; }");
+    requireSuccess(localExact, "exact 1 MiB local arrays");
+    Fixture independentFunctions = analyzeSource(
+        "int f() { int a[65536]; float b[65536]; return 0; }\n"
+        "int g() { int c[65536]; float d[65536]; return 0; }\n");
+    requireSuccess(independentFunctions,
+                   "local array budgets are independent per function");
+    requireError(
+        "int f() { int a[65536]; float b[65536]; char overflow[1]; return 0; }",
+        "E_SEM_ARRAY_MEMORY_LIMIT", "local arrays over 1 MiB");
+
+    std::string charLocals;
+    for (int i = 0; i < 16; ++i)
+        charLocals += "char c" + std::to_string(i) + "[65536]; ";
+    Fixture charFixture = analyzeSource(
+        "int f() { " + charLocals + "return 0; }");
+    requireSuccess(charFixture, "exact 1 MiB char arrays");
+    requireError(
+        "int f() { " + charLocals + "int overflow[1]; return 0; }",
+        "E_SEM_ARRAY_MEMORY_LIMIT", "char arrays plus int over 1 MiB");
+}
+
+void testArrayBudgetScopeCounting()
+{
+    Fixture loopExact = analyzeSource(
+        "int f() {\n"
+        "  int outside[65536];\n"
+        "  while (1) { int inside[65536]; }\n"
+        "  return 0;\n"
+        "}\n");
+    requireSuccess(loopExact, "loop-body array counted once");
+    requireError(
+        "int f() {\n"
+        "  int outside[65536];\n"
+        "  while (1) { int inside[65536]; char over[1]; }\n"
+        "  return 0;\n"
+        "}\n",
+        "E_SEM_ARRAY_MEMORY_LIMIT", "loop-body arrays exceed budget");
+
+    Fixture forExact = analyzeSource(
+        "int f() {\n"
+        "  int base[65536];\n"
+        "  for (int loop[65536]; ; ) break;\n"
+        "  return 0;\n"
+        "}\n");
+    requireSuccess(forExact, "for-initializer array budget");
+    requireError(
+        "int f() {\n"
+        "  int base[65536];\n"
+        "  for (int loop[65536]; ; ) break;\n"
+        "  char over[1];\n"
+        "  return 0;\n"
+        "}\n",
+        "E_SEM_ARRAY_MEMORY_LIMIT", "for-initializer array over budget");
+
+    requireError(
+        "int f(int condition) {\n"
+        "  int base[65536];\n"
+        "  if (condition) { int left[65536]; }\n"
+        "  else { int right[65536]; }\n"
+        "  return 0;\n"
+        "}\n",
+        "E_SEM_ARRAY_MEMORY_LIMIT",
+        "mutually exclusive branches both consume budget");
+    requireError(
+        "int f() {\n"
+        "  int base[65536];\n"
+        "  { int nested[65536]; char over[1]; }\n"
+        "  return 0;\n"
+        "}\n",
+        "E_SEM_ARRAY_MEMORY_LIMIT", "nested block arrays consume budget");
+    requireError(
+        "int f() {\n"
+        "  return 0;\n"
+        "  int first[65536];\n"
+        "  int second[65536];\n"
+        "  char over[1];\n"
+        "}\n",
+        "E_SEM_ARRAY_MEMORY_LIMIT",
+        "unreachable local arrays still consume budget");
+}
+
 void testComprehensiveProgram()
 {
     Fixture fixture = analyzeSource(
@@ -787,6 +1196,16 @@ int main()
          testParserErrorPlaceholderIsRejected},
         {"INT64 boundary semantics", testInt64BoundarySemantics},
         {"float conversion boundaries", testFloatConversionBoundaries},
+        {"array types, lengths and metadata",
+         testArrayTypesLengthsAndMetadata},
+        {"array length and element diagnostics",
+         testArrayLengthAndElementDiagnostics},
+        {"array subscripts and index diagnostics",
+         testArraySubscriptsAndIndexDiagnostics},
+        {"array misuse diagnostics", testArrayMisuseDiagnostics},
+        {"array scopes and shadowing", testArrayScopesAndShadowing},
+        {"array memory budgets", testArrayMemoryBudgets},
+        {"array budget scope counting", testArrayBudgetScopeCounting},
         {"comprehensive program", testComprehensiveProgram}
     };
 

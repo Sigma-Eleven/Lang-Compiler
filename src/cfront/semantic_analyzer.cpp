@@ -2,6 +2,8 @@
 
 #include "semantic_analyzer_internal.hpp"
 
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -29,11 +31,51 @@ SemanticResult SemanticAnalyzer::analyze(const TranslationUnit &unit) const
 namespace detail
 {
 
+namespace
+{
+
+constexpr std::uint64_t kLocalArrayBudget = 1048576U;
+constexpr std::uint64_t kGlobalArrayBudget = 8388608U;
+
+bool isArrayLengthConstantExpression(const Expression &expression)
+{
+    if (dynamic_cast<const IntegerLiteralExpression *>(&expression) ||
+        dynamic_cast<const FloatLiteralExpression *>(&expression) ||
+        dynamic_cast<const CharacterLiteralExpression *>(&expression))
+    {
+        return true;
+    }
+    if (const auto *unary =
+            dynamic_cast<const UnaryExpression *>(&expression))
+    {
+        return unary->operand &&
+               isArrayLengthConstantExpression(*unary->operand);
+    }
+    if (const auto *binary =
+            dynamic_cast<const BinaryExpression *>(&expression))
+    {
+        return binary->left && binary->right &&
+               isArrayLengthConstantExpression(*binary->left) &&
+               isArrayLengthConstantExpression(*binary->right);
+    }
+    if (const auto *cast =
+            dynamic_cast<const CastExpression *>(&expression))
+    {
+        return cast->operand &&
+               isArrayLengthConstantExpression(*cast->operand);
+    }
+    return false;
+}
+
+} // namespace
+
 SemanticResult SemanticAnalysisContext::run(const TranslationUnit &unit)
 {
     model_ = SemanticModel{};
     diagnostics_.clear();
     callSites_.clear();
+    globalArrayBytes_ = 0;
+    localArrayBytes_ = 0;
 
     analyzeGlobalDeclarations(unit);
     checkCalledFunctionsHaveDefinitions();
@@ -104,14 +146,128 @@ void SemanticAnalysisContext::analyzeGlobalDeclarations(
 void SemanticAnalysisContext::validateVariableType(
     const VariableDeclaration &declaration, SemanticType &type)
 {
-    type = semanticTypeFromSpecifier(declaration.type.kind);
-    if (type.kind == SemanticTypeKind::VOID)
+    const SemanticType elementType =
+        semanticTypeFromSpecifier(declaration.type.kind);
+    if (!declaration.array)
     {
-        report("E_SEM_VOID_VARIABLE",
-               "variable '" + declaration.name + "' cannot have type void",
+        type = elementType;
+        if (type.kind == SemanticTypeKind::VOID)
+        {
+            report("E_SEM_VOID_VARIABLE",
+                   "variable '" + declaration.name +
+                       "' cannot have type void",
+                   declaration.type.span);
+            type = SemanticType::errorType();
+        }
+        return;
+    }
+
+    std::optional<std::uint32_t> length;
+    if (declaration.array->length)
+        length = analyzeArrayLength(*declaration.array->length);
+
+    if (!isScalarNumeric(elementType))
+    {
+        report("E_SEM_ARRAY_ELEMENT_TYPE",
+               "array '" + declaration.name +
+                   "' element type must be int, float or char",
                declaration.type.span);
         type = SemanticType::errorType();
+        return;
     }
+    if (!length)
+    {
+        type = SemanticType::errorType();
+        return;
+    }
+    type = SemanticType::arrayType(elementType.kind, *length);
+}
+
+std::optional<std::uint32_t>
+SemanticAnalysisContext::analyzeArrayLength(
+    const Expression &lengthExpression)
+{
+    const SemanticType lengthType = analyzeExpression(lengthExpression);
+    if (isErrorType(lengthType))
+        return std::nullopt;
+    if (lengthType.kind != SemanticTypeKind::INT &&
+        lengthType.kind != SemanticTypeKind::CHAR)
+    {
+        report("E_SEM_ARRAY_LENGTH_TYPE",
+               "array length must have integer type",
+               lengthExpression.span);
+        return std::nullopt;
+    }
+    if (!isArrayLengthConstantExpression(lengthExpression))
+    {
+        report("E_SEM_ARRAY_LENGTH_NOT_CONSTANT",
+               "array length must be a compile-time constant expression",
+               lengthExpression.span);
+        return std::nullopt;
+    }
+    if (!applyImplicitConversion(
+            lengthExpression, SemanticType::intType(),
+            "E_SEM_ARRAY_LENGTH_TYPE", lengthExpression.span, false))
+    {
+        return std::nullopt;
+    }
+
+    const ExpressionInfo &info =
+        model_.expressionInfo(lengthExpression);
+    const ConstantValue converted = convertConstant(
+        info.constantValue, info.type, SemanticType::intType());
+    const std::int64_t *constant = std::get_if<std::int64_t>(&converted);
+    if (constant == nullptr)
+    {
+        report("E_SEM_ARRAY_LENGTH_NOT_CONSTANT",
+               "array length must be a compile-time constant expression",
+               lengthExpression.span);
+        return std::nullopt;
+    }
+    if (*constant < 1 || *constant > 65536)
+    {
+        report("E_SEM_ARRAY_LENGTH_RANGE",
+               "array length must be in the range 1..65536",
+               lengthExpression.span);
+        return std::nullopt;
+    }
+    return static_cast<std::uint32_t>(*constant);
+}
+
+bool SemanticAnalysisContext::accountArrayBudget(
+    SemanticType type, bool global, const SourceSpan &span)
+{
+    if (!isArrayType(type))
+        return true;
+
+    const std::uint64_t length = arrayLength(type);
+    const std::uint64_t elementSize =
+        type.arrayElementKind == SemanticTypeKind::CHAR ? 1U : 8U;
+    const std::uint64_t limit =
+        global ? kGlobalArrayBudget : kLocalArrayBudget;
+    std::uint64_t &total =
+        global ? globalArrayBytes_ : localArrayBytes_;
+
+    if (length >
+        std::numeric_limits<std::uint64_t>::max() / elementSize)
+    {
+        report("E_SEM_ARRAY_MEMORY_LIMIT",
+               global ? "global array storage exceeds 8 MiB"
+                      : "local array storage exceeds 1 MiB",
+               span);
+        return false;
+    }
+    const std::uint64_t bytes = length * elementSize;
+    if (bytes > limit || total > limit - bytes)
+    {
+        report("E_SEM_ARRAY_MEMORY_LIMIT",
+               global ? "global array storage exceeds 8 MiB"
+                      : "local array storage exceeds 1 MiB",
+               span);
+        return false;
+    }
+    total += bytes;
+    return true;
 }
 
 void SemanticAnalysisContext::analyzeGlobalVariable(
@@ -119,6 +275,11 @@ void SemanticAnalysisContext::analyzeGlobalVariable(
 {
     SemanticType type;
     validateVariableType(declaration, type);
+    if (isArrayType(type))
+    {
+        (void)accountArrayBudget(
+            type, true, declaration.nameSpan);
+    }
 
     const std::optional<SymbolId> existing =
         model_.symbolTable().findGlobal(declaration.name);
@@ -360,6 +521,7 @@ void SemanticAnalysisContext::analyzeFunctionBody(
         semanticTypeFromSpecifier(definition.signature.returnType.kind);
     currentDefinition_ = &definition;
     loopDepth_ = 0;
+    localArrayBytes_ = 0;
 
     (void)model_.symbolTable().pushScope();
     for (const auto &parameter : definition.signature.parameters)
@@ -396,6 +558,7 @@ void SemanticAnalysisContext::analyzeFunctionBody(
     currentDefinition_ = nullptr;
     currentReturnType_ = SemanticType::errorType();
     loopDepth_ = 0;
+    localArrayBytes_ = 0;
 }
 
 SemanticType SemanticAnalysisContext::declareLocalVariable(
@@ -404,6 +567,11 @@ SemanticType SemanticAnalysisContext::declareLocalVariable(
 {
     SemanticType type;
     validateVariableType(declaration, type);
+    if (isArrayType(type))
+    {
+        (void)accountArrayBudget(
+            type, false, declaration.nameSpan);
+    }
 
     const bool duplicate =
         model_.symbolTable().lookupInCurrentScope(declaration.name).has_value();

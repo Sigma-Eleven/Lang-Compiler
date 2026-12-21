@@ -18,6 +18,11 @@ using ConstantValue = std::variant<
     double,
     std::uint8_t>;
 
+struct ArrayAccessInfo
+{
+    SymbolId arraySymbol = 0;
+};
+
 struct ExpressionInfo
 {
     SemanticType type = SemanticType::errorType();
@@ -29,6 +34,7 @@ struct ExpressionInfo
     ImplicitConversionKind implicitConversion = ImplicitConversionKind::NONE;
     std::optional<SemanticType> explicitCastTarget;
     ConstantValue constantValue;
+    std::optional<ArrayAccessInfo> arrayAccess;
 };
 
 struct ControlFlowInfo

@@ -216,6 +216,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_semantic_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_semantic COMMAND $<TARGET_FILE:cfront_semantic_tests>)
+    set_tests_properties(test_cfront_semantic PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_tac_types_tests tests/cfront_tac_types_tests.cpp)
     target_link_libraries(cfront_tac_types_tests PRIVATE cfront_tac_types)

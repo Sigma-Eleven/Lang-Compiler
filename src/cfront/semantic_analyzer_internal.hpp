@@ -30,6 +30,8 @@ private:
     SemanticType currentReturnType_ = SemanticType::errorType();
     const FunctionDefinition *currentDefinition_ = nullptr;
     int loopDepth_ = 0;
+    std::uint64_t globalArrayBytes_ = 0;
+    std::uint64_t localArrayBytes_ = 0;
 
     std::unordered_map<SymbolId, std::vector<SourceSpan>> callSites_;
 
@@ -53,6 +55,10 @@ private:
     void analyzeGlobalVariable(const VariableDeclaration &declaration);
     void validateVariableType(
         const VariableDeclaration &declaration, SemanticType &type);
+    std::optional<std::uint32_t> analyzeArrayLength(
+        const Expression &lengthExpression);
+    bool accountArrayBudget(
+        SemanticType type, bool global, const SourceSpan &span);
 
     void declareParameter(
         const ParameterDeclaration &parameter, SymbolId functionId);
@@ -82,6 +88,7 @@ private:
     SemanticType analyzeAssignment(const AssignmentExpression &assignment);
     SemanticType analyzeCast(const CastExpression &cast);
     SemanticType analyzeCall(const CallExpression &call);
+    SemanticType analyzeSubscript(const SubscriptExpression &subscript);
 
     std::optional<SemanticType> analyzeCondition(
         const Expression &expression, const char *context);
