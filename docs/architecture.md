@@ -1,178 +1,102 @@
-# Lang Compiler 系统架构
+# Lang Compiler / cfront 系统架构
 
-Lang Compiler 是一个基于 C++17 的轻量级 DSL 编译器与解释器（Lightweight DSL Compiler and Interpreter）。
+Lang Compiler 当前唯一维护的编译器是 `cfront`，一个使用 C++17 实现的 C 语言子集
+编译器。旧 DSL 编译器和解释器已从当前源码、构建与测试体系移除。
 
-## 设计目标
-
-改造遵循以下边界：
-
-1. 继续使用 C++17，不引入编译器运行时第三方依赖。
-2. 保留原 Lexer、Parser、AST、Interpreter 和 JSON 输出。
-3. 中间代码模块与解释执行模块相互独立，均只消费 AST。
-4. 命令行模式互斥，失败时返回非零退出码。
-5. 对尚未支持 IR 的 AST 节点明确报错，不静默忽略。
-6. 活动代码使用统一的 `namespace lang`，第三方 JSON 库和历史参考实现不纳入该命名空间。
-
-## 模块关系
+## 生产编译链
 
 ```text
-                    +-------------------+
-  .gen source ----> |      Lexer        | -- --tokens --> Token stream
-                    +---------+---------+
-                              |
-                              v
-                    +-------------------+
-                    |      Parser       | --> Parse/Lexical errors
-                    +---------+---------+
-                              |
-                              v
-                    +-------------------+
-                    |        AST        |
-                    +----+----+----+----+
-                         |    |    |
-             +-----------+    |    +-------------+
-             |                |                  |
-             v                v                  v
-      +--------------+  +-------------+  +-------------------+
-      | AstPrinter   |  | Interpreter |  | IrGenerator       |
-      | (--ast)      |  | (default)   |  | (--emit-ir)       |
-      +--------------+  +------+------+  +---------+---------+
-                               |                   |
-                               v                   v
-                          JSON output           TAC output
+UTF-8 C subset source
+  -> Lexer
+  -> Parser
+  -> AST
+  -> Semantic Analyzer
+  -> Typed Semantic Model
+  -> TAC Generator
+  -> IR Verifier
+  -> TAC Printer
+  -> canonical TAC text
 ```
 
-## 源文件职责
+该链路只生成规范化 TAC 文本，不生成汇编或机器码，也不执行 TAC。当前没有生产
+TAC VM。
 
-| 文件 | 职责 |
-| --- | --- |
-| `include/lexer.h`、`src/lexer.cpp` | 字符扫描、Token 定义、Token 类型名称、词法诊断 |
-| `include/parser.h`、`src/parser.cpp` | 语句与声明解析、赋值前瞻、语法错误 |
-| `src/parser_expr.cpp` | 表达式优先级递归下降、Primary、调用和成员访问语法 |
-| `include/ast.h`、`src/ast.cpp` | AST 节点定义与构造 |
-| `include/ast_printer.h`、`src/ast_printer.cpp` | AST 文本树打印 |
-| `include/interpreter.h`、`src/interpreter.cpp` | 值系统、环境、表达式求值 |
-| `src/interpreter_stmt.cpp` | 语句执行、作用域、对象和 JSON 输出 |
-| `include/ir_generator.h`、`src/ir_generator.cpp` | TAC 数据结构、表达式与语句翻译 |
-| `src/main.cpp` | 参数解析、模式分派、文件读写、退出码 |
-| `tests/run_tests.py` | 端到端分类测试 |
-| `tests/tac_validator.py` | 测试用 TAC 结构验证与执行器 |
+## 库与目标
 
-`src/legacy/reference_compiler.cpp` 是原 LuduScript 项目的遗留参考实现，保留用于来源说明，不在 CMake 编译目标或 `namespace lang` 内。
-
-## 数据流
-
-### Token 模式
-
-```text
-source -> Lexer::nextToken() repeatedly -> formatToken() -> stdout/file
-```
-
-遇到 `UNKNOWN` 时输出已扫描 Token 与 `Lexical error`，退出码为 1。该模式不创建 Parser。
-
-### AST 模式
-
-```text
-source -> Lexer -> Parser -> Program AST -> printAst() -> stdout/file
-```
-
-该模式验证词法与语法，但不执行程序。
-
-### IR 模式
-
-```text
-source -> Lexer -> Parser -> Program AST -> IrGenerator -> IrProgram -> TAC
-```
-
-`IrProgram` 保存结构化 `TacInstruction` 列表，并通过 `toString()` 输出可打印文本。当前命令行输出文本形式。
-
-`IrGenerator` 与 `Interpreter` 是消费 AST 的两条独立路径：IR 路径只生成 TAC，不执行程序；默认解释路径直接遍历 AST 执行并产生 JSON，不读取或执行 TAC。当前项目没有把 TAC 转换为汇编或机器码的后端。
-
-### 默认解释模式
-
-```text
-source -> Lexer -> Parser -> Program AST -> Interpreter -> JSON
-```
-
-对象、原有示例以及初始化块、条件、循环和流程语句继续由该路径处理。
-
-## 模式隔离
-
-`src/main.cpp` 中的 `Mode` 只有四个值：
-
-- `INTERPRET`
-- `TOKENS`
-- `AST`
-- `IR`
-
-`--tokens`、`--ast`、`--emit-ir` 任一出现后设置 `modeSpecified`；再出现第二个分析模式会抛出参数错误。`--pretty` 只允许默认解释模式；`--output/-o` 可用于所有模式。
-
-各模式只调用自己需要的模块，因此：
-
-- `--tokens` 不会因语法错误失败。
-- `--ast` 不会执行程序或触发运行时错误。
-- `--emit-ir` 不会执行 Interpreter。
-- 默认模式不会生成 Token、AST 或 IR 文本。
-
-## 错误处理与退出码
-
-| 退出码 | 含义 | 示例 |
+| 目标 | 源文件 | 职责 |
 | --- | --- | --- |
-| 0 | 成功 | 任意合法模式 |
-| 1 | 词法、语法、IR 或运行错误 | `Parse error`、`IR generation error` |
-| 2 | 参数或输入文件错误 | 未知选项、缺少输入文件、`Cannot open` |
-| 3 | 输出文件错误 | 目标路径不可写 |
+| `cfront_lexer` | `src/cfront/diagnostic.cpp`、`lexer.cpp`、`token.cpp` | UTF-8 词法分析、Token 与诊断 |
+| `cfront_ast_parser` | `src/cfront/ast.cpp`、`parser.cpp` | AST 与递归下降语法分析 |
+| `cfront_semantic` | `semantic_types.cpp`、`symbol_table.cpp`、`semantic_model.cpp`、`semantic_analyzer.cpp`、`semantic_expression.cpp` | 类型、作用域、语义诊断、数组预算与静态越界分析 |
+| `cfront_tac_types` | `src/cfront/tac_types.cpp` | TAC 类型、符号、操作数和指令数据结构 |
+| `cfront_tac_generator` | `src/cfront/tac_generator*.cpp` | 函数、语句、表达式和数组 TAC 生成 |
+| `cfront_ir_verifier` | `src/cfront/ir_verifier.cpp` | TAC schema、Temp、CFG、数组 metadata、预算和初始化 must-analysis |
+| `cfront_tac_printer` | `src/cfront/tac_printer.cpp` | 仅消费 `VerifiedTacProgram` 并打印规范 TAC |
+| `cfront` | `src/cfront/cfront_main.cpp` | 独立 CLI、输入输出安全和退出码 |
 
-所有编译错误都写入标准错误；正常分析结果写入标准输出或 `--output` 文件。
+模块依赖方向为：
 
-## 解释器作用域
+```text
+cfront_lexer
+  -> cfront_ast_parser
+  -> cfront_semantic
+  -> cfront_tac_types
+  -> cfront_tac_generator
+  -> cfront_ir_verifier
+  -> cfront_tac_printer
+  -> cfront
+```
 
-对象内部的名称解析优先级为：
+## v1.0 Core
 
-1. 非全局变量栈项，例如当前 `for` 的迭代变量。
-2. 当前对象已经声明的字段。
-3. 全局变量。
-4. 对象中仍未解析的名称按原有兼容行为作为字符串字段名处理。
+v1.0 Core 包含：
 
-对象内赋值遵循相同优先级：若目标是非全局栈变量则更新它；否则更新或创建当前对象字段。该规则使 `e1/e2/e3` 等示例的对象字段行为一致。
+- `int`、`float`、`char`、`void` 标量类型。
+- 全局和局部变量、函数原型/定义、调用和递归。
+- 算术、比较、逻辑、赋值、CAST、短路和流程控制。
+- 类型化 TAC、IR Verifier、TAC Printer 和独立 CLI。
 
-## IR 边界
+完整结构、打印格式和运行时抽象机边界见
+[TAC v1.0 Core 冻结契约](cfront/tac-v1.0-core.md)。
 
-IR 生成器当前支持：
+## v1.1 一维定长数组
 
-- 基本字面量和变量引用。
-- 一元、算术、比较、逻辑运算。
-- 变量声明、默认值、赋值、初始化块。
-- `if/elif/else`。
-- `for` 的 1 至 3 参数形式、整数和浮点参数、正负及动态步长。
-- `break`、`continue` 及其执行块。
+v1.1 在 v1.0 Core 上增加：
 
-循环由项目自定义的高层指令 `result = LOOP_TEST start end step index` 和 `result = LOOP_VALUE start end step index` 表示。`LOOP_TEST` 根据快照参数和迭代索引判断候选值是否有效，`LOOP_VALUE` 计算当前候选值；它们不是标准 TAC 或目标机器指令，语义由解释器规则和测试用 TAC 执行器按同一算法实现。
+- `int`、`float`、`char` 元素的一维定长数组，长度 `1..65536`。
+- 全局数组 8 MiB、每函数局部数组 1 MiB 的独立预算检查。
+- `ARRAY_ZERO`、`ARRAY_LOAD`、`ARRAY_STORE` 专用指令。
+- 静态可确定越界在语义分析阶段拒绝；动态越界属于测试参考解释器的
+  `ARRAY_INDEX_OUT_OF_BOUNDS` trap。
+- IR Verifier 入口可达前驱交集的局部数组初始化 must-analysis。
 
-浮点循环采用严格 IEEE-754 binary64 语义：全整数且安全范围内走整数路径，任一浮点参数则提升为 double；候选值使用 FMA，不使用 ULP 容差，严格检查方向进展和边界。零步长、参数或候选非有限、无进展、整数越界以及范围内仍有第 100001 个候选时均产生明确错误。`start/end/step` 在进入循环时按源码顺序各求值一次并保存快照。
+完整约束见 [TAC v1.1 数组扩展契约](cfront/tac-v1.1-arrays.md)。该契约是 v1.0
+Core 的受控扩展，不覆盖原契约。
 
-IR 生成器明确拒绝：
+## 测试专用参考解释器
 
-- `ObjStmt`
-- `CallExpr`
-- `AccessExpr`
-- 未知 AST 节点
-- 循环外 `break`/`continue`
+`tests/cfront_array_test_vm.py` 是 test-only reference interpreter：
 
-拒绝时抛出 `IrError`，消息包含源码行号，命令行返回 1。
+- 只位于测试目录，不链接进生产库或 `cfront`。
+- 解析 TAC Printer 的规范文本并执行 v1.0 九种指令及三种数组指令。
+- 使用显式调用帧，不支持的生产运行时语义明确报框架错误。
+- 区分测试框架错误 `TacVmError` 与抽象机运行 trap `TacTrap`。
+- float 数组槽和 float Temp 保存 binary64 uint64 原始位模式。
 
-当前没有优化器、SSA、静态类型检查、类型标注、数组表示或目标代码生成；IR 的终点是文本 TAC 和仅供测试的验证/执行工具，不是完整传统编译器的机器码后端。
+它不是生产 TAC VM，也不改变 CLI 只输出 TAC、不执行 TAC 的边界。
 
 ## 测试架构
 
-测试不直接链接内部类，而是像用户一样调用编译后的 `lang`：
+- cfront C++ 测试通过真实库 API、CLI 和结构化 TAC 输入验证各模块。
+- `cfront_cli_tests.py` 启动当前构建的真实 `cfront` 进程。
+- `cfront_v1_core_tests.py` 通过 CLI 检查 v1.0 语义、诊断和 TAC/CFG。
+- `cfront_array_vm_tests.py` 直接验证测试 VM 契约。
+- `cfront_array_e2e_tests.py` 执行真实
+  `C -> cfront -> canonical TAC -> test VM` 链路。
 
-```text
-CTest
-  -> Python 3.13+ tests/run_tests.py
-       -> subprocess(lang mode ...)
-       -> compare JSON / text / exit code
-       -> tac_validator.py validates and executes emitted TAC
-```
+测试命令和计数见 [testing.md](testing.md)。
 
-`tac_validator.py` 不参与编译流程，只用于验证生成指令的结构并解释执行当前支持的 TAC 子集。浮点候选必须使用 Python 3.13+ 的 `math.fma`，缺失时会明确报错；它不是正式目标代码后端。
+## 历史归档
+
+原 LuduScript 和旧 DSL 的课程设计过程记录位于 `docs/course_design/`。这些文件
+只保存历史来源，其中旧命令、旧目标和测试数量不对应当前项目。

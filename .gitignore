@@ -61,15 +61,7 @@ output/
 # Local IDE configuration
 .vscode/
 
-# Script generated files
-scripts/*.gen
-
 # Backup and temporary files
 *~
 *.swp
 *.bak
-
-# Old executables
-old/
-
-lang-1.0.0/

@@ -21,14 +21,11 @@ jobs:
         os: [ubuntu-latest, windows-2022, macos-latest]
         include:
           - os: ubuntu-latest
-            artifact_name: lang-linux
-            executable_extension: ""
+            artifact_name: cfront-linux
           - os: windows-2022
-            artifact_name: lang-windows
-            executable_extension: ".exe"
+            artifact_name: cfront-windows
           - os: macos-latest
-            artifact_name: lang-macos
-            executable_extension: ""
+            artifact_name: cfront-macos
 
     steps:
     - name: Checkout code
@@ -66,10 +63,10 @@ jobs:
       with:
         python-version: '3.13'
 
-    - name: Verify Python version and math.fma
+    - name: Verify Python version
       run: |
         python --version
-        python -c "import math, sys; print('Python executable:', sys.executable); assert sys.version_info[:2] == (3, 13), sys.version; assert callable(getattr(math, 'fma', None)), 'math.fma is required'"
+        python -c "import sys; print('Python executable:', sys.executable); assert sys.version_info[:2] == (3, 13), sys.version"
 
     - name: Configure CMake (Windows)
       if: matrix.os == 'windows-2022'
@@ -83,7 +80,7 @@ jobs:
 
     - name: Verify CMake test Python interpreter
       run: |
-        python -c "import json, os, pathlib, subprocess, sys; cache=pathlib.Path('build/CMakeCache.txt').read_text(encoding='utf-8', errors='ignore').splitlines(); entries=[line.split('=', 1)[1] for line in cache if '=' in line and line.split('=', 1)[0].split(':', 1)[0] == 'Python3_EXECUTABLE']; assert len(entries) == 1, entries; expected=os.path.normcase(os.path.realpath(sys.executable)); actual=os.path.normcase(os.path.realpath(entries[0])); assert actual == expected, (actual, expected); tests=json.loads(subprocess.check_output(['ctest','--test-dir','build','-C',os.environ['BUILD_TYPE'],'--show-only=json-v1'], text=True, encoding='utf-8'))['tests']; names=[test['name'] for test in tests]; expected_tests={'test_value_state', 'test_lexer', 'test_parser', 'test_ir', 'test_cli', 'test_interpreter', 'test_differential', 'test_integer_boundary', 'test_cfront_parser', 'test_cfront_semantic', 'test_cfront_tac_array', 'test_cfront_ir_verifier', 'test_cfront_tac_printer', 'test_cfront_array_vm', 'test_cfront_array_e2e'}; assert len(names) == 15 and len(names) == len(set(names)) and set(names) == expected_tests, names; print('CMake Python:', actual); print('CTest tests:', ', '.join(sorted(names)))"
+        python -c "import json, os, pathlib, subprocess, sys; cache=pathlib.Path('build/CMakeCache.txt').read_text(encoding='utf-8', errors='ignore').splitlines(); entries=[line.split('=', 1)[1] for line in cache if '=' in line and line.split('=', 1)[0].split(':', 1)[0] == 'Python3_EXECUTABLE']; assert len(entries) == 1, entries; expected=os.path.normcase(os.path.realpath(sys.executable)); actual=os.path.normcase(os.path.realpath(entries[0])); assert actual == expected, (actual, expected); tests=json.loads(subprocess.check_output(['ctest','--test-dir','build','-C',os.environ['BUILD_TYPE'],'--show-only=json-v1'], text=True, encoding='utf-8'))['tests']; names=[test['name'] for test in tests]; expected_tests={'test_cfront_lexer', 'test_cfront_parser', 'test_cfront_semantic', 'test_cfront_tac_types', 'test_cfront_tac_generator', 'test_cfront_tac_array', 'test_cfront_tac_expression', 'test_cfront_tac_body', 'test_cfront_tac_loop', 'test_cfront_ir_verifier', 'test_cfront_tac_printer', 'test_cfront_array_vm', 'test_cfront_array_e2e'}; assert len(names) == 13 and len(names) == len(set(names)) and set(names) == expected_tests, names; print('CMake Python:', actual); print('CTest tests:', ', '.join(sorted(names)))"
 
     - name: Build
       run: |
@@ -94,20 +91,6 @@ jobs:
         PYTHONDONTWRITEBYTECODE: "1"
       run: |
         ctest --test-dir "${{ github.workspace }}/build" -C "${{ env.BUILD_TYPE }}" --output-on-failure
-
-    - name: Run full Python test suite (Windows)
-      if: matrix.os == 'windows-2022'
-      env:
-        PYTHONDONTWRITEBYTECODE: "1"
-      run: |
-        python -B tests/run_tests.py --exe "${{ github.workspace }}/build/bin/Release/lang.exe"
-
-    - name: Run full Python test suite (Unix)
-      if: matrix.os != 'windows-2022'
-      env:
-        PYTHONDONTWRITEBYTECODE: "1"
-      run: |
-        python -B tests/run_tests.py --exe "${{ github.workspace }}/build/bin/lang"
 
     - name: Run cfront end-to-end tests (Windows)
       if: matrix.os == 'windows-2022'
@@ -131,12 +114,11 @@ jobs:
       with:
         name: ${{ matrix.artifact_name }}
         path: |
-          build/**/*lang*${{ matrix.executable_extension }}
-          build/*${{ matrix.executable_extension }}
+          build/bin/cfront
 
     - name: Upload Windows artifacts
       if: matrix.os == 'windows-2022'
       uses: actions/upload-artifact@v4
       with:
-        name: lang-windows
-        path: build/bin/Release/lang.exe
+        name: ${{ matrix.artifact_name }}
+        path: build/bin/Release/cfront.exe

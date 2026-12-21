@@ -1,5 +1,10 @@
 # Lang Compiler 课程设计报告
 
+> 历史归档说明：本文是旧 DSL 与早期课程设计阶段报告，文中的 `lang` 命令、旧
+> 语法、示例、134 项测试、截图状态及 CI 待验证描述均为历史事实。当前源码已
+> 移除旧 DSL，仅维护 cfront；当前说明见根目录 README、docs/testing.md 和
+> docs/cfront 契约。
+
 **项目名称：** Lang Compiler  
 **项目定位：** Lightweight DSL Compiler and Interpreter  
 **学院：** 待填写  

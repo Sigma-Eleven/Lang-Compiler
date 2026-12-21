@@ -1,5 +1,9 @@
 # Lang Compiler 运行结果图片
 
+> 历史归档说明：这些 PNG 是旧 DSL 阶段的运行结果快照。当前源码已移除旧 DSL
+> 及 tests/render_screenshots.ps1，图片只作为课程历史材料保留，不能作为当前
+> cfront 功能或当前测试数量的证据。
+
 本目录中的 PNG 由 `tests/render_screenshots.ps1` 生成。脚本会实际调用最终可执行文件、捕获命令输出，再把输出渲染为终端风格的图片，不包含手工编造的结果。
 
 生成命令（PowerShell，仓库根目录）：

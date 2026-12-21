@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Lang VERSION 1.0.0 LANGUAGES CXX)
+project(Lang VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,30 +14,6 @@ endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-
-set(LANG_SOURCES
-    src/ast.cpp
-    src/ast_printer.cpp
-    src/interpreter.cpp
-    src/interpreter_stmt.cpp
-    src/ir_generator.cpp
-    src/lexer.cpp
-    src/main.cpp
-    src/parser.cpp
-    src/parser_expr.cpp
-)
-
-set(LANG_HEADERS
-    include/ast.h
-    include/ast_printer.h
-    include/interpreter.h
-    include/ir_generator.h
-    include/lexer.h
-    include/parser.h
-)
-
-add_executable(lang ${LANG_SOURCES} ${LANG_HEADERS})
-target_include_directories(lang PRIVATE include)
 
 set(CFRONT_LEXER_SOURCES
     src/cfront/diagnostic.cpp
@@ -139,17 +115,7 @@ target_link_libraries(cfront PRIVATE
     cfront_lexer
 )
 
-set_target_properties(lang PROPERTIES
-    OUTPUT_NAME "lang"
-    DEBUG_POSTFIX "_d"
-)
-
-target_compile_definitions(lang PRIVATE
-    $<$<CONFIG:Debug>:DEBUG>
-    $<$<CONFIG:Release>:NDEBUG>
-)
-
-install(TARGETS lang cfront
+install(TARGETS cfront
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
@@ -160,41 +126,19 @@ install(DIRECTORY include/
     FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp"
 )
 
-install(DIRECTORY examples/
-    DESTINATION share/lang/examples
-)
-
 install(FILES README.md LICENSE
     DESTINATION share/lang
 )
 
 set(CPACK_PACKAGE_NAME "Lang")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Lang Compiler - Legacy DSL and CFront C Subset Compiler")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Lang Compiler - CFront C Subset Compiler")
 set(CPACK_PACKAGE_VENDOR "Lang Compiler Project")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 include(CPack)
 
-add_custom_target(clean-output
-    COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_SOURCE_DIR}/output
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_SOURCE_DIR}/output
-    COMMENT "Cleaning output directory"
-)
-
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(value_state_tests
-        tests/value_state_tests.cpp
-        src/interpreter.cpp
-        src/interpreter_stmt.cpp
-    )
-    target_include_directories(value_state_tests PRIVATE include)
-    set_target_properties(value_state_tests PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
-    )
-    add_test(NAME test_value_state COMMAND $<TARGET_FILE:value_state_tests>)
-    set_tests_properties(test_value_state PROPERTIES TIMEOUT 30)
-
     # cfront component tests remain independent executables. Selected suites
     # are registered with CTest so normal runs exercise the full pipeline.
     add_executable(cfront_lexer_tests tests/cfront_lexer_tests.cpp)
@@ -202,6 +146,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_lexer_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_lexer COMMAND $<TARGET_FILE:cfront_lexer_tests>)
+    set_tests_properties(test_cfront_lexer PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_parser_tests tests/cfront_parser_tests.cpp)
     target_link_libraries(cfront_parser_tests PRIVATE cfront_ast_parser)
@@ -224,6 +170,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_tac_types_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_tac_types COMMAND $<TARGET_FILE:cfront_tac_types_tests>)
+    set_tests_properties(test_cfront_tac_types PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_tac_generator_tests tests/cfront_tac_generator_tests.cpp)
     target_include_directories(cfront_tac_generator_tests PRIVATE src/cfront)
@@ -231,6 +179,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_tac_generator_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_tac_generator COMMAND $<TARGET_FILE:cfront_tac_generator_tests>)
+    set_tests_properties(test_cfront_tac_generator PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_tac_array_tests tests/cfront_tac_array_tests.cpp)
     target_include_directories(cfront_tac_array_tests PRIVATE src/cfront)
@@ -247,6 +197,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_tac_expression_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_tac_expression COMMAND $<TARGET_FILE:cfront_tac_expression_tests>)
+    set_tests_properties(test_cfront_tac_expression PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_tac_body_tests tests/cfront_tac_body_tests.cpp)
     target_include_directories(cfront_tac_body_tests PRIVATE src/cfront)
@@ -254,6 +206,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_tac_body_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_tac_body COMMAND $<TARGET_FILE:cfront_tac_body_tests>)
+    set_tests_properties(test_cfront_tac_body PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_tac_loop_tests tests/cfront_tac_loop_tests.cpp)
     target_include_directories(cfront_tac_loop_tests PRIVATE src/cfront)
@@ -261,6 +215,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_tac_loop_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_tac_loop COMMAND $<TARGET_FILE:cfront_tac_loop_tests>)
+    set_tests_properties(test_cfront_tac_loop PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_ir_verifier_tests tests/cfront_ir_verifier_tests.cpp)
     target_include_directories(cfront_ir_verifier_tests PRIVATE src/cfront)
@@ -289,38 +245,6 @@ if(BUILD_TESTING)
 
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
-        foreach(test_suite lexer parser ir cli interpreter)
-            add_test(
-                NAME test_${test_suite}
-                COMMAND
-                    ${Python3_EXECUTABLE}
-                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_tests.py
-                    --exe $<TARGET_FILE:lang>
-                    --suite ${test_suite}
-            )
-            set_tests_properties(test_${test_suite} PROPERTIES
-                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                TIMEOUT 60
-            )
-        endforeach()
-        add_test(
-            NAME test_differential
-            COMMAND
-                ${Python3_EXECUTABLE} -B
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/differential_tests.py
-                --exe $<TARGET_FILE:lang>
-        )
-        add_test(
-            NAME test_integer_boundary
-            COMMAND
-                ${Python3_EXECUTABLE} -B
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/integer_boundary_tests.py
-                --exe $<TARGET_FILE:lang>
-        )
-        set_tests_properties(test_differential test_integer_boundary PROPERTIES
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            TIMEOUT 180
-        )
         add_custom_target(cfront_cli_tests
             COMMAND
                 ${Python3_EXECUTABLE} -B
