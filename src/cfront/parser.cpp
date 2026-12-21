@@ -1,0 +1,1090 @@
+#include "cfront/parser.hpp"
+
+#include "cfront/lexer.hpp"
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace cfront
+{
+
+namespace
+{
+
+bool isTypeSpecifierToken(TokenKind kind)
+{
+    return kind == TokenKind::KW_INT ||
+           kind == TokenKind::KW_FLOAT ||
+           kind == TokenKind::KW_CHAR ||
+           kind == TokenKind::KW_VOID;
+}
+
+bool isScalarTypeToken(TokenKind kind)
+{
+    return kind == TokenKind::KW_INT ||
+           kind == TokenKind::KW_FLOAT ||
+           kind == TokenKind::KW_CHAR;
+}
+
+bool isExpressionStart(TokenKind kind)
+{
+    return kind == TokenKind::IDENTIFIER ||
+           kind == TokenKind::INT_LITERAL ||
+           kind == TokenKind::FLOAT_LITERAL ||
+           kind == TokenKind::CHAR_LITERAL ||
+           kind == TokenKind::LEFT_PAREN ||
+           kind == TokenKind::PLUS ||
+           kind == TokenKind::MINUS ||
+           kind == TokenKind::BANG;
+}
+
+TypeSpecifierKind typeKindFromToken(TokenKind kind)
+{
+    switch (kind)
+    {
+    case TokenKind::KW_INT:
+        return TypeSpecifierKind::INT;
+    case TokenKind::KW_FLOAT:
+        return TypeSpecifierKind::FLOAT;
+    case TokenKind::KW_CHAR:
+        return TypeSpecifierKind::CHAR;
+    case TokenKind::KW_VOID:
+        return TypeSpecifierKind::VOID;
+    default:
+        return TypeSpecifierKind::INT;
+    }
+}
+
+SourceSpan joinedSpan(const SourceSpan &first, const SourceSpan &second)
+{
+    return {first.start, second.end};
+}
+
+SourceSpan spanTo(const SourcePosition &start, const SourcePosition &end)
+{
+    return {start, end};
+}
+
+class ParserImpl
+{
+public:
+    ParserImpl(const std::vector<Token> &tokens, DiagnosticList &diagnostics)
+        : tokens_(tokens), diagnostics_(diagnostics)
+    {
+    }
+
+    std::unique_ptr<TranslationUnit> parse()
+    {
+        auto unit = std::make_unique<TranslationUnit>(peek().span);
+        while (!check(TokenKind::END_OF_FILE))
+        {
+            const std::size_t before = current_;
+            DeclarationPtr declaration = parseExternalDeclaration();
+            if (declaration)
+                unit->declarations.push_back(std::move(declaration));
+
+            if (current_ == before)
+            {
+                if (!check(TokenKind::END_OF_FILE))
+                    advance();
+                synchronizeTopLevel();
+            }
+        }
+
+        if (!unit->declarations.empty())
+        {
+            unit->span = spanTo(unit->declarations.front()->span.start,
+                                unit->declarations.back()->span.end);
+        }
+        else
+        {
+            unit->span = peek().span;
+        }
+        return unit;
+    }
+
+private:
+    const std::vector<Token> &tokens_;
+    DiagnosticList &diagnostics_;
+    std::size_t current_ = 0;
+
+    const Token &peek(std::size_t ahead = 0) const
+    {
+        const std::size_t index = current_ + ahead;
+        if (index >= tokens_.size())
+            return tokens_.back();
+        return tokens_[index];
+    }
+
+    bool check(TokenKind kind) const
+    {
+        return peek().kind == kind;
+    }
+
+    const Token &advance()
+    {
+        const std::size_t index = current_;
+        if (current_ + 1 < tokens_.size())
+            ++current_;
+        return tokens_[index];
+    }
+
+    bool match(TokenKind kind)
+    {
+        if (!check(kind))
+            return false;
+        advance();
+        return true;
+    }
+
+    void report(const char *code, std::string message, const SourceSpan &span)
+    {
+        diagnostics_.push_back(
+            {code, std::move(message), span, DiagnosticSeverity::Error});
+    }
+
+    bool expect(TokenKind kind, const std::string &description)
+    {
+        if (check(kind))
+        {
+            advance();
+            return true;
+        }
+
+        if (check(TokenKind::END_OF_FILE))
+        {
+            report("E_PARSE_UNEXPECTED_EOF",
+                   "unexpected end of file; expected " + description,
+                   peek().span);
+        }
+        else
+        {
+            report("E_PARSE_EXPECTED_TOKEN",
+                   "expected " + description + " but found '" +
+                       peek().lexeme + "'",
+                   peek().span);
+        }
+        return false;
+    }
+
+    TypeSpecifier parseTypeSpecifier()
+    {
+        const Token &token = advance();
+        return {typeKindFromToken(token.kind), token.span};
+    }
+
+    void synchronizeTopLevel()
+    {
+        while (!check(TokenKind::END_OF_FILE))
+        {
+            if (check(TokenKind::SEMICOLON))
+            {
+                advance();
+                return;
+            }
+            if (isTypeSpecifierToken(peek().kind))
+                return;
+            advance();
+        }
+    }
+
+    void synchronizeStatement()
+    {
+        while (!check(TokenKind::END_OF_FILE) &&
+               !check(TokenKind::RIGHT_BRACE))
+        {
+            if (check(TokenKind::SEMICOLON))
+            {
+                advance();
+                return;
+            }
+            advance();
+        }
+    }
+
+    void recoverToParameterClose()
+    {
+        while (!check(TokenKind::END_OF_FILE) &&
+               !check(TokenKind::RIGHT_PAREN) &&
+               !check(TokenKind::LEFT_BRACE) &&
+               !check(TokenKind::SEMICOLON))
+        {
+            advance();
+        }
+        (void)match(TokenKind::RIGHT_PAREN);
+    }
+
+    void recoverToCallClose()
+    {
+        while (!check(TokenKind::END_OF_FILE) &&
+               !check(TokenKind::RIGHT_PAREN) &&
+               !check(TokenKind::SEMICOLON) &&
+               !check(TokenKind::RIGHT_BRACE) &&
+               !check(TokenKind::LEFT_BRACE))
+        {
+            advance();
+        }
+        (void)match(TokenKind::RIGHT_PAREN);
+    }
+
+    void skipUnsupportedArraySuffix()
+    {
+        if (!check(TokenKind::LEFT_BRACKET))
+            return;
+
+        report("E_PARSE_ARRAY_NOT_SUPPORTED",
+               "array declarations are not part of v1.0 Core",
+               peek().span);
+        int depth = 0;
+        while (!check(TokenKind::END_OF_FILE))
+        {
+            if (check(TokenKind::LEFT_BRACKET))
+                ++depth;
+            else if (check(TokenKind::RIGHT_BRACKET))
+            {
+                --depth;
+                advance();
+                if (depth == 0)
+                    break;
+                continue;
+            }
+            if (depth == 0 &&
+                (check(TokenKind::SEMICOLON) || check(TokenKind::RIGHT_BRACE)))
+                break;
+            advance();
+        }
+    }
+
+    DeclarationPtr parseExternalDeclaration()
+    {
+        if (!isTypeSpecifierToken(peek().kind))
+        {
+            report("E_PARSE_INVALID_TOP_LEVEL",
+                   "expected a type specifier at translation-unit scope",
+                   peek().span);
+            synchronizeTopLevel();
+            return nullptr;
+        }
+
+        const TypeSpecifier returnType = parseTypeSpecifier();
+        if (!check(TokenKind::IDENTIFIER))
+        {
+            report("E_PARSE_EXPECTED_IDENTIFIER",
+                   "expected identifier after type specifier",
+                   peek().span);
+            synchronizeTopLevel();
+            return nullptr;
+        }
+
+        const Token name = advance();
+        if (check(TokenKind::LEFT_PAREN))
+        {
+            FunctionSignature signature;
+            signature.returnType = returnType;
+            signature.name = name.lexeme;
+            signature.nameSpan = name.span;
+
+            (void)advance();
+            parseParameterList(signature);
+
+            if (check(TokenKind::LEFT_BRACE))
+            {
+                std::unique_ptr<BlockStatement> body = parseBlock();
+                const SourceSpan span =
+                    spanTo(returnType.span.start, body->span.end);
+                return std::make_unique<FunctionDefinition>(
+                    std::move(signature), std::move(body), span);
+            }
+            if (check(TokenKind::SEMICOLON))
+            {
+                const Token semicolon = advance();
+                return std::make_unique<FunctionDeclaration>(
+                    std::move(signature),
+                    spanTo(returnType.span.start, semicolon.span.end));
+            }
+
+            if (!check(TokenKind::END_OF_FILE))
+            {
+                report("E_PARSE_EXPECTED_TOKEN",
+                       "expected function body or ';' after parameter list",
+                       peek().span);
+            }
+            const SourcePosition end =
+                signature.parameters.empty()
+                    ? signature.nameSpan.end
+                    : signature.parameters.back()->span.end;
+            auto declaration = std::make_unique<FunctionDeclaration>(
+                std::move(signature), spanTo(returnType.span.start, end));
+            synchronizeTopLevel();
+            return declaration;
+        }
+
+        return parseVariableDeclarationAfterName(
+            returnType, name, true, false, true);
+    }
+
+    void parseParameterList(FunctionSignature &signature)
+    {
+        if (match(TokenKind::RIGHT_PAREN))
+            return;
+
+        if (check(TokenKind::KW_VOID) &&
+            peek(1).kind == TokenKind::RIGHT_PAREN)
+        {
+            advance();
+            advance();
+            signature.hasExplicitVoidParameter = true;
+            return;
+        }
+
+        while (!check(TokenKind::END_OF_FILE))
+        {
+            if (!isTypeSpecifierToken(peek().kind))
+            {
+                report("E_PARSE_INVALID_PARAMETER",
+                       "expected a parameter type",
+                       peek().span);
+                recoverToParameterClose();
+                return;
+            }
+
+            if (check(TokenKind::KW_VOID))
+            {
+                report("E_PARSE_INVALID_PARAMETER",
+                       "'void' must be the sole item in a parameter list",
+                       peek().span);
+                recoverToParameterClose();
+                return;
+            }
+
+            const TypeSpecifier type = parseTypeSpecifier();
+            if (!check(TokenKind::IDENTIFIER))
+            {
+                report("E_PARSE_INVALID_PARAMETER",
+                       "expected parameter name",
+                       peek().span);
+                if (!check(TokenKind::RIGHT_PAREN))
+                    recoverToParameterClose();
+                else
+                    advance();
+                return;
+            }
+
+            const Token name = advance();
+            signature.parameters.push_back(
+                std::make_unique<ParameterDeclaration>(
+                    type, name.lexeme, name.span,
+                    spanTo(type.span.start, name.span.end)));
+
+            if (!match(TokenKind::COMMA))
+                break;
+
+            if (check(TokenKind::RIGHT_PAREN))
+            {
+                report("E_PARSE_INVALID_PARAMETER",
+                       "expected a parameter after ','",
+                       peek().span);
+                advance();
+                return;
+            }
+        }
+
+        if (!match(TokenKind::RIGHT_PAREN))
+        {
+            if (check(TokenKind::END_OF_FILE))
+            {
+                report("E_PARSE_UNEXPECTED_EOF",
+                       "unexpected end of file; expected ')' after parameter list",
+                       peek().span);
+            }
+            else
+            {
+                report("E_PARSE_EXPECTED_TOKEN",
+                       "expected ')' after parameter list",
+                       peek().span);
+            }
+            recoverToParameterClose();
+        }
+    }
+
+    std::unique_ptr<VariableDeclaration> parseVariableDeclarationAfterName(
+        TypeSpecifier type, const Token &name,
+        bool consumeSemicolon, bool requireInitializer,
+        bool topLevel)
+    {
+        ExpressionPtr initializer;
+        if (match(TokenKind::ASSIGN))
+            initializer = parseExpression();
+        else if (requireInitializer)
+        {
+            report("E_PARSE_FOR_DECLARATION_INITIALIZER",
+                   "for-loop declaration requires an initializer",
+                   peek().span);
+        }
+
+        SourcePosition end =
+            initializer ? initializer->span.end : name.span.end;
+
+        if (check(TokenKind::LEFT_BRACKET))
+        {
+            skipUnsupportedArraySuffix();
+            if (consumeSemicolon && check(TokenKind::SEMICOLON))
+                end = advance().span.end;
+            return nullptr;
+        }
+
+        if (consumeSemicolon)
+        {
+            if (check(TokenKind::SEMICOLON))
+                end = advance().span.end;
+            else
+            {
+                expect(TokenKind::SEMICOLON, "';' after declaration");
+                if (topLevel)
+                    synchronizeTopLevel();
+            }
+        }
+
+        return std::make_unique<VariableDeclaration>(
+            type, name.lexeme, name.span, std::move(initializer),
+            spanTo(type.span.start, end));
+    }
+
+    std::unique_ptr<BlockStatement> parseBlock()
+    {
+        const SourcePosition start = peek().span.start;
+        if (!expect(TokenKind::LEFT_BRACE, "'{' to start block"))
+        {
+            return std::make_unique<BlockStatement>(
+                std::vector<StatementPtr>{}, spanTo(start, peek().span.end));
+        }
+
+        std::vector<StatementPtr> statements;
+        while (!check(TokenKind::RIGHT_BRACE) &&
+               !check(TokenKind::END_OF_FILE))
+        {
+            const std::size_t before = current_;
+            if (isTypeSpecifierToken(peek().kind))
+            {
+                const TypeSpecifier type = parseTypeSpecifier();
+                if (!check(TokenKind::IDENTIFIER))
+                {
+                    report("E_PARSE_EXPECTED_IDENTIFIER",
+                           "expected identifier after type specifier",
+                           peek().span);
+                    synchronizeStatement();
+                    continue;
+                }
+                const Token name = advance();
+                auto declaration = parseVariableDeclarationAfterName(
+                    type, name, true, false, false);
+                if (declaration)
+                {
+                    const SourceSpan span = declaration->span;
+                    auto statement =
+                        std::make_unique<VariableDeclarationStatement>(
+                            std::move(declaration), span);
+                    statements.push_back(std::move(statement));
+                }
+            }
+            else
+            {
+                StatementPtr statement = parseStatement();
+                if (statement)
+                    statements.push_back(std::move(statement));
+            }
+
+            if (current_ == before)
+            {
+                if (!check(TokenKind::END_OF_FILE) &&
+                    !check(TokenKind::RIGHT_BRACE))
+                    advance();
+                synchronizeStatement();
+            }
+        }
+
+        SourcePosition end = peek().span.start;
+        if (check(TokenKind::RIGHT_BRACE))
+        {
+            end = advance().span.end;
+        }
+        else
+        {
+            expect(TokenKind::RIGHT_BRACE, "'}' to close block");
+            end = peek().span.start;
+        }
+        return std::make_unique<BlockStatement>(
+            std::move(statements), spanTo(start, end));
+    }
+
+    StatementPtr parseStatement()
+    {
+        if (check(TokenKind::LEFT_BRACE))
+            return parseBlock();
+        if (check(TokenKind::KW_IF))
+            return parseIf();
+        if (check(TokenKind::KW_WHILE))
+            return parseWhile();
+        if (check(TokenKind::KW_DO))
+            return parseDoWhile();
+        if (check(TokenKind::KW_FOR))
+            return parseFor();
+        if (check(TokenKind::SEMICOLON))
+        {
+            const Token semicolon = advance();
+            return std::make_unique<EmptyStatement>(semicolon.span);
+        }
+        if (check(TokenKind::KW_BREAK))
+            return parseBreak();
+        if (check(TokenKind::KW_CONTINUE))
+            return parseContinue();
+        if (check(TokenKind::KW_RETURN))
+            return parseReturn();
+        if (isExpressionStart(peek().kind))
+            return parseExpressionStatement();
+
+        report("E_PARSE_INVALID_STATEMENT",
+               "expected a statement",
+               peek().span);
+        synchronizeStatement();
+        return nullptr;
+    }
+
+    StatementPtr parseIf()
+    {
+        const Token keyword = advance();
+        (void)expect(TokenKind::LEFT_PAREN, "'(' after 'if'");
+
+        ExpressionPtr condition = parseExpression();
+        (void)expect(TokenKind::RIGHT_PAREN, "')' after if condition");
+        StatementPtr thenBranch = parseStatement();
+        StatementPtr elseBranch;
+        if (match(TokenKind::KW_ELSE))
+            elseBranch = parseStatement();
+
+        const SourcePosition end =
+            elseBranch ? elseBranch->span.end
+                       : (thenBranch ? thenBranch->span.end
+                                     : condition->span.end);
+        return std::make_unique<IfStatement>(
+            std::move(condition), std::move(thenBranch),
+            std::move(elseBranch), spanTo(keyword.span.start, end));
+    }
+
+    StatementPtr parseWhile()
+    {
+        const Token keyword = advance();
+        (void)expect(TokenKind::LEFT_PAREN, "'(' after 'while'");
+        ExpressionPtr condition = parseExpression();
+        (void)expect(TokenKind::RIGHT_PAREN, "')' after while condition");
+        StatementPtr body = parseStatement();
+        const SourcePosition end = body ? body->span.end : condition->span.end;
+        return std::make_unique<WhileStatement>(
+            std::move(condition), std::move(body),
+            spanTo(keyword.span.start, end));
+    }
+
+    StatementPtr parseDoWhile()
+    {
+        const Token keyword = advance();
+        StatementPtr body = parseStatement();
+        (void)expect(TokenKind::KW_WHILE, "'while' after do body");
+        (void)expect(TokenKind::LEFT_PAREN, "'(' after 'while'");
+        ExpressionPtr condition = parseExpression();
+        (void)expect(TokenKind::RIGHT_PAREN, "')' after do-while condition");
+
+        SourcePosition end = condition->span.end;
+        if (check(TokenKind::SEMICOLON))
+            end = advance().span.end;
+        else
+            (void)expect(TokenKind::SEMICOLON, "';' after do-while statement");
+
+        return std::make_unique<DoWhileStatement>(
+            std::move(body), std::move(condition),
+            spanTo(keyword.span.start, end));
+    }
+
+    StatementPtr parseFor()
+    {
+        const Token keyword = advance();
+        (void)expect(TokenKind::LEFT_PAREN, "'(' after 'for'");
+
+        ForInitializer initializer;
+        if (check(TokenKind::SEMICOLON))
+        {
+            initializer.kind = ForInitializer::Kind::NONE;
+            initializer.span = advance().span;
+        }
+        else if (isTypeSpecifierToken(peek().kind))
+        {
+            const TypeSpecifier type = parseTypeSpecifier();
+            if (!check(TokenKind::IDENTIFIER))
+            {
+                report("E_PARSE_INVALID_FOR",
+                       "expected declaration name in for initializer",
+                       peek().span);
+                synchronizeStatement();
+            }
+            else
+            {
+                const Token name = advance();
+                auto declaration = parseVariableDeclarationAfterName(
+                    type, name, false, true, false);
+                if (declaration)
+                {
+                    initializer.kind = ForInitializer::Kind::DECLARATION;
+                    initializer.span = declaration->span;
+                    initializer.declaration = std::move(declaration);
+                }
+            }
+            if (check(TokenKind::SEMICOLON))
+                initializer.span.end = advance().span.end;
+            else
+                (void)expect(TokenKind::SEMICOLON,
+                             "';' after for initializer declaration");
+        }
+        else
+        {
+            initializer.kind = ForInitializer::Kind::EXPRESSION;
+            initializer.expression = parseExpression();
+            initializer.span = initializer.expression->span;
+            if (check(TokenKind::SEMICOLON))
+                initializer.span.end = advance().span.end;
+            else
+                (void)expect(TokenKind::SEMICOLON, "';' after for initializer");
+        }
+
+        ExpressionPtr condition;
+        if (!check(TokenKind::SEMICOLON))
+            condition = parseExpression();
+        (void)expect(TokenKind::SEMICOLON, "';' after for condition");
+
+        ExpressionPtr iteration;
+        if (!check(TokenKind::RIGHT_PAREN))
+            iteration = parseExpression();
+        (void)expect(TokenKind::RIGHT_PAREN, "')' after for clauses");
+
+        StatementPtr body = parseStatement();
+        SourcePosition end = keyword.span.end;
+        if (body)
+            end = body->span.end;
+        else if (iteration)
+            end = iteration->span.end;
+        else if (condition)
+            end = condition->span.end;
+        else
+            end = peek().span.start;
+
+        return std::make_unique<ForStatement>(
+            std::move(initializer), std::move(condition), std::move(iteration),
+            std::move(body), spanTo(keyword.span.start, end));
+    }
+
+    StatementPtr parseBreak()
+    {
+        const Token keyword = advance();
+        SourcePosition end = keyword.span.end;
+        if (check(TokenKind::SEMICOLON))
+            end = advance().span.end;
+        else
+            (void)expect(TokenKind::SEMICOLON, "';' after 'break'");
+        return std::make_unique<BreakStatement>(
+            spanTo(keyword.span.start, end));
+    }
+
+    StatementPtr parseContinue()
+    {
+        const Token keyword = advance();
+        SourcePosition end = keyword.span.end;
+        if (check(TokenKind::SEMICOLON))
+            end = advance().span.end;
+        else
+            (void)expect(TokenKind::SEMICOLON, "';' after 'continue'");
+        return std::make_unique<ContinueStatement>(
+            spanTo(keyword.span.start, end));
+    }
+
+    StatementPtr parseReturn()
+    {
+        const Token keyword = advance();
+        ExpressionPtr value;
+        if (!check(TokenKind::SEMICOLON) &&
+            !check(TokenKind::RIGHT_BRACE) &&
+            !check(TokenKind::END_OF_FILE))
+        {
+            value = parseExpression();
+        }
+
+        SourcePosition end = value ? value->span.end : keyword.span.end;
+        if (check(TokenKind::SEMICOLON))
+            end = advance().span.end;
+        else
+            (void)expect(TokenKind::SEMICOLON, "';' after return statement");
+        return std::make_unique<ReturnStatement>(
+            std::move(value), spanTo(keyword.span.start, end));
+    }
+
+    StatementPtr parseExpressionStatement()
+    {
+        ExpressionPtr expression = parseExpression();
+        const SourcePosition start = expression->span.start;
+        SourcePosition end = expression->span.end;
+        if (check(TokenKind::SEMICOLON))
+            end = advance().span.end;
+        else
+            (void)expect(TokenKind::SEMICOLON,
+                         "';' after expression statement");
+        return std::make_unique<ExpressionStatement>(
+            std::move(expression), spanTo(start, end));
+    }
+
+    ExpressionPtr parseExpression()
+    {
+        return parseAssignment();
+    }
+
+    ExpressionPtr parseAssignment()
+    {
+        ExpressionPtr lhs = parseLogicalOr();
+        if (!check(TokenKind::ASSIGN))
+            return lhs;
+
+        const Token op = advance();
+        ExpressionPtr rhs = parseAssignment();
+        const SourceSpan span = spanTo(lhs->span.start, rhs->span.end);
+        return std::make_unique<AssignmentExpression>(
+            op.span, std::move(lhs), std::move(rhs), span);
+    }
+
+    ExpressionPtr parseLogicalOr()
+    {
+        ExpressionPtr left = parseLogicalAnd();
+        while (check(TokenKind::LOGICAL_OR))
+        {
+            const Token op = advance();
+            ExpressionPtr right = parseLogicalAnd();
+            const SourceSpan span = spanTo(left->span.start, right->span.end);
+            left = std::make_unique<BinaryExpression>(
+                BinaryOperator::LOGICAL_OR, op.span,
+                std::move(left), std::move(right), span);
+        }
+        return left;
+    }
+
+    ExpressionPtr parseLogicalAnd()
+    {
+        ExpressionPtr left = parseEquality();
+        while (check(TokenKind::LOGICAL_AND))
+        {
+            const Token op = advance();
+            ExpressionPtr right = parseEquality();
+            const SourceSpan span = spanTo(left->span.start, right->span.end);
+            left = std::make_unique<BinaryExpression>(
+                BinaryOperator::LOGICAL_AND, op.span,
+                std::move(left), std::move(right), span);
+        }
+        return left;
+    }
+
+    ExpressionPtr parseEquality()
+    {
+        ExpressionPtr left = parseRelational();
+        while (check(TokenKind::EQUAL) || check(TokenKind::NOT_EQUAL))
+        {
+            const Token op = advance();
+            ExpressionPtr right = parseRelational();
+            const SourceSpan span = spanTo(left->span.start, right->span.end);
+            const BinaryOperator kind =
+                op.kind == TokenKind::EQUAL
+                    ? BinaryOperator::EQUAL
+                    : BinaryOperator::NOT_EQUAL;
+            left = std::make_unique<BinaryExpression>(
+                kind, op.span, std::move(left), std::move(right), span);
+        }
+        return left;
+    }
+
+    ExpressionPtr parseRelational()
+    {
+        ExpressionPtr left = parseAdditive();
+        while (check(TokenKind::LESS) || check(TokenKind::LESS_EQUAL) ||
+               check(TokenKind::GREATER) || check(TokenKind::GREATER_EQUAL))
+        {
+            const Token op = advance();
+            ExpressionPtr right = parseAdditive();
+            const SourceSpan span = spanTo(left->span.start, right->span.end);
+            BinaryOperator kind = BinaryOperator::LESS;
+            switch (op.kind)
+            {
+            case TokenKind::LESS: kind = BinaryOperator::LESS; break;
+            case TokenKind::LESS_EQUAL: kind = BinaryOperator::LESS_EQUAL; break;
+            case TokenKind::GREATER: kind = BinaryOperator::GREATER; break;
+            default: kind = BinaryOperator::GREATER_EQUAL; break;
+            }
+            left = std::make_unique<BinaryExpression>(
+                kind, op.span, std::move(left), std::move(right), span);
+        }
+        return left;
+    }
+
+    ExpressionPtr parseAdditive()
+    {
+        ExpressionPtr left = parseMultiplicative();
+        while (check(TokenKind::PLUS) || check(TokenKind::MINUS))
+        {
+            const Token op = advance();
+            ExpressionPtr right = parseMultiplicative();
+            const SourceSpan span = spanTo(left->span.start, right->span.end);
+            const BinaryOperator kind =
+                op.kind == TokenKind::PLUS
+                    ? BinaryOperator::ADD
+                    : BinaryOperator::SUBTRACT;
+            left = std::make_unique<BinaryExpression>(
+                kind, op.span, std::move(left), std::move(right), span);
+        }
+        return left;
+    }
+
+    ExpressionPtr parseMultiplicative()
+    {
+        ExpressionPtr left = parseUnary();
+        while (check(TokenKind::STAR) ||
+               check(TokenKind::SLASH) ||
+               check(TokenKind::PERCENT))
+        {
+            const Token op = advance();
+            ExpressionPtr right = parseUnary();
+            const SourceSpan span = spanTo(left->span.start, right->span.end);
+            BinaryOperator kind = BinaryOperator::MULTIPLY;
+            if (op.kind == TokenKind::SLASH)
+                kind = BinaryOperator::DIVIDE;
+            else if (op.kind == TokenKind::PERCENT)
+                kind = BinaryOperator::MODULO;
+            left = std::make_unique<BinaryExpression>(
+                kind, op.span, std::move(left), std::move(right), span);
+        }
+        return left;
+    }
+
+    bool beginsCast() const
+    {
+        return check(TokenKind::LEFT_PAREN) &&
+               isScalarTypeToken(peek(1).kind) &&
+               peek(2).kind == TokenKind::RIGHT_PAREN;
+    }
+
+    ExpressionPtr parseUnary()
+    {
+        if (check(TokenKind::PLUS) ||
+            check(TokenKind::MINUS) ||
+            check(TokenKind::BANG))
+        {
+            const Token op = advance();
+            ExpressionPtr operand = parseUnary();
+            UnaryOperator kind = UnaryOperator::PLUS;
+            if (op.kind == TokenKind::MINUS)
+                kind = UnaryOperator::NEGATE;
+            else if (op.kind == TokenKind::BANG)
+                kind = UnaryOperator::LOGICAL_NOT;
+            const SourceSpan span = spanTo(op.span.start, operand->span.end);
+            return std::make_unique<UnaryExpression>(
+                kind, op.span, std::move(operand), span);
+        }
+
+        if (beginsCast())
+        {
+            const Token leftParen = advance();
+            const Token typeToken = advance();
+            const TypeSpecifier type{
+                typeKindFromToken(typeToken.kind), typeToken.span};
+            (void)advance();
+            ExpressionPtr operand = parseUnary();
+            const SourceSpan span =
+                spanTo(leftParen.span.start, operand->span.end);
+            return std::make_unique<CastExpression>(
+                type, std::move(operand), span);
+        }
+
+        return parsePostfix();
+    }
+
+    ExpressionPtr parsePostfix()
+    {
+        ExpressionPtr expression = parsePrimary();
+        while (true)
+        {
+            if (check(TokenKind::LEFT_PAREN))
+            {
+                (void)advance();
+                std::vector<ExpressionPtr> arguments;
+                if (!check(TokenKind::RIGHT_PAREN))
+                {
+                    while (true)
+                    {
+                        arguments.push_back(parseAssignment());
+                        if (!match(TokenKind::COMMA))
+                            break;
+                        if (check(TokenKind::RIGHT_PAREN))
+                        {
+                            report("E_PARSE_EXPECTED_EXPRESSION",
+                                   "expected expression after ','",
+                                   peek().span);
+                            break;
+                        }
+                    }
+                }
+
+                SourcePosition end =
+                    arguments.empty()
+                        ? expression->span.end
+                        : arguments.back()->span.end;
+                if (check(TokenKind::RIGHT_PAREN))
+                {
+                    end = advance().span.end;
+                }
+                else
+                {
+                    (void)expect(TokenKind::RIGHT_PAREN,
+                                 "')' after function arguments");
+                    recoverToCallClose();
+                    end = peek().span.start;
+                }
+
+                const SourceSpan span =
+                    spanTo(expression->span.start, end);
+                expression = std::make_unique<CallExpression>(
+                    std::move(expression), std::move(arguments), span);
+                continue;
+            }
+
+            if (check(TokenKind::LEFT_BRACKET))
+            {
+                report("E_PARSE_ARRAY_NOT_SUPPORTED",
+                       "array subscripting is not part of v1.0 Core",
+                       peek().span);
+                const SourcePosition start = expression->span.start;
+                skipUnsupportedBrackets();
+                expression = std::make_unique<ErrorExpression>(
+                    spanTo(start, peek().span.start));
+                continue;
+            }
+
+            break;
+        }
+        return expression;
+    }
+
+    void skipUnsupportedBrackets()
+    {
+        int depth = 0;
+        while (!check(TokenKind::END_OF_FILE))
+        {
+            if (check(TokenKind::LEFT_BRACKET))
+                ++depth;
+            else if (check(TokenKind::RIGHT_BRACKET))
+            {
+                --depth;
+                advance();
+                if (depth == 0)
+                    return;
+                continue;
+            }
+            if (depth == 0 &&
+                (check(TokenKind::SEMICOLON) || check(TokenKind::RIGHT_BRACE)))
+                return;
+            advance();
+        }
+    }
+
+    ExpressionPtr parsePrimary()
+    {
+        const Token &token = peek();
+        if (check(TokenKind::IDENTIFIER))
+        {
+            const Token identifier = advance();
+            return std::make_unique<IdentifierExpression>(
+                identifier.lexeme, identifier.span);
+        }
+        if (check(TokenKind::INT_LITERAL))
+        {
+            const Token literal = advance();
+            const IntegerLiteralValue *value =
+                std::get_if<IntegerLiteralValue>(&literal.literalValue);
+            if (value != nullptr)
+            {
+                return std::make_unique<IntegerLiteralExpression>(
+                    *value, literal.span);
+            }
+        }
+        if (check(TokenKind::FLOAT_LITERAL))
+        {
+            const Token literal = advance();
+            const double *value = std::get_if<double>(&literal.literalValue);
+            if (value != nullptr)
+            {
+                return std::make_unique<FloatLiteralExpression>(
+                    *value, literal.span);
+            }
+        }
+        if (check(TokenKind::CHAR_LITERAL))
+        {
+            const Token literal = advance();
+            const std::uint8_t *value =
+                std::get_if<std::uint8_t>(&literal.literalValue);
+            if (value != nullptr)
+            {
+                return std::make_unique<CharacterLiteralExpression>(
+                    *value, literal.span);
+            }
+        }
+        if (check(TokenKind::LEFT_PAREN))
+        {
+            const Token leftParen = advance();
+            ExpressionPtr expression = parseExpression();
+            SourcePosition end = expression->span.end;
+            if (check(TokenKind::RIGHT_PAREN))
+                end = advance().span.end;
+            else
+                (void)expect(TokenKind::RIGHT_PAREN,
+                             "')' after parenthesized expression");
+            expression->span = spanTo(leftParen.span.start, end);
+            return expression;
+        }
+
+        report("E_PARSE_EXPECTED_EXPRESSION",
+               "expected an expression",
+               token.span);
+        return std::make_unique<ErrorExpression>(token.span);
+    }
+};
+
+}
+
+bool ParseResult::hasErrors() const noexcept
+{
+    for (const Diagnostic &diagnostic : diagnostics)
+    {
+        if (diagnostic.severity == DiagnosticSeverity::Error)
+            return true;
+    }
+    return false;
+}
+
+Parser::Parser(std::string source) : source_(std::move(source)) {}
+
+ParseResult Parser::parse() const
+{
+    LexResult lexed = Lexer(source_).tokenize();
+
+    ParseResult result;
+    result.diagnostics = std::move(lexed.diagnostics);
+    ParserImpl parser(lexed.tokens, result.diagnostics);
+    result.translationUnit = parser.parse();
+    return result;
+}
+
+}

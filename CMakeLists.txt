@@ -55,6 +55,23 @@ set(CFRONT_LEXER_HEADERS
 add_library(cfront_lexer STATIC ${CFRONT_LEXER_SOURCES} ${CFRONT_LEXER_HEADERS})
 target_include_directories(cfront_lexer PUBLIC include)
 
+set(CFRONT_AST_PARSER_SOURCES
+    src/cfront/ast.cpp
+    src/cfront/parser.cpp
+)
+
+set(CFRONT_AST_PARSER_HEADERS
+    include/cfront/ast.hpp
+    include/cfront/parser.hpp
+)
+
+add_library(cfront_ast_parser STATIC
+    ${CFRONT_AST_PARSER_SOURCES}
+    ${CFRONT_AST_PARSER_HEADERS}
+)
+target_include_directories(cfront_ast_parser PUBLIC include)
+target_link_libraries(cfront_ast_parser PUBLIC cfront_lexer)
+
 set_target_properties(lang PROPERTIES
     OUTPUT_NAME "lang"
     DEBUG_POSTFIX "_d"
@@ -116,6 +133,12 @@ if(BUILD_TESTING)
     add_executable(cfront_lexer_tests tests/cfront_lexer_tests.cpp)
     target_link_libraries(cfront_lexer_tests PRIVATE cfront_lexer)
     set_target_properties(cfront_lexer_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    add_executable(cfront_parser_tests tests/cfront_parser_tests.cpp)
+    target_link_libraries(cfront_parser_tests PRIVATE cfront_ast_parser)
+    set_target_properties(cfront_parser_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
 
