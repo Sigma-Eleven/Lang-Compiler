@@ -11,9 +11,11 @@
 - JSON 语义
 - TAC 文本结构
 - cfront TAC 的基本块、终结指令和 CFG 关系
+- cfront 数组 TAC 指令、初始化 must-analysis 与动态越界 trap
+- float 数组槽和 float Temp 的 binary64 原始位模式
 - 旧 DSL 测试辅助工具对部分 TAC 的执行结果
 
-`tests/run_tests.py` 是旧 DSL Python 测试入口，`tests/tac_validator.py` 是旧 DSL 测试专用的 IR 文本校验与执行工具。`tests/cfront_cli_tests.py` 和 `tests/cfront_v1_core_tests.py` 分别验证 cfront CLI 契约和 v1.0 Core 端到端语义。
+`tests/run_tests.py` 是旧 DSL Python 测试入口，`tests/tac_validator.py` 是旧 DSL 测试专用的 IR 文本校验与执行工具。`tests/cfront_cli_tests.py` 和 `tests/cfront_v1_core_tests.py` 分别验证 cfront CLI 契约和 v1.0 Core 端到端语义。`tests/cfront_array_test_vm.py` 是 test-only/reference interpreter，`tests/cfront_array_vm_tests.py` 和 `tests/cfront_array_e2e_tests.py` 分别验证数组 TAC 运行时契约和真实 `cfront` 输出到测试 VM 的端到端链路。
 
 ## 环境
 
@@ -21,7 +23,7 @@
 - C++17 编译器
 - Python 3.13+，且标准库提供 `math.fma`（编译器本体不依赖 Python）
 
-CMake 配置时会查找 Python 3 解释器；找到后注册 Python 驱动的 CTest，并创建 `cfront_cli_tests` 和 `cfront_v1_core_tests` 自定义目标。当前构建共有 8 项 CTest，包括 C++ 测试、旧 DSL 系统套件、差分测试和整数边界测试。没有 Python 时仍可构建两个编译器，但 Python 驱动的测试不会注册并出现配置警告。当前 CI 明确通过 `actions/setup-python@v5` 固定 Python 3.13，并把该解释器传给 CMake；浮点 TAC 验证缺少 `math.fma` 时会明确失败，不会退回普通乘加。
+CMake 配置时会查找 Python 3 解释器；找到后注册 Python 驱动的 CTest，并创建 `cfront_cli_tests` 和 `cfront_v1_core_tests` 自定义目标。当前构建共有 15 项 CTest，包括 C++ 测试、旧 DSL 系统套件、差分测试、整数边界测试、cfront IR Verifier、TAC Printer、数组 VM 和数组 E2E。没有 Python 时仍可构建两个编译器，但 Python 驱动的测试不会注册并出现配置警告。当前 CI 明确通过 `actions/setup-python@v5` 固定 Python 3.13，并把该解释器传给 CMake；浮点 TAC 验证缺少 `math.fma` 时会明确失败，不会退回普通乘加。
 
 ## 运行方式
 
@@ -34,13 +36,13 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release --parallel 4
 ```
 
-### 1. CTest：8 项
+### 1. CTest：15 项
 
 ```powershell
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-CTest 中的旧 DSL 套件调用 `tests/run_tests.py`，另有 `value_state_tests`、`tests/differential_tests.py` 和 `tests/integer_boundary_tests.py`。
+CTest 中的旧 DSL 套件调用 `tests/run_tests.py`，另有 `value_state_tests`、`tests/differential_tests.py`、`tests/integer_boundary_tests.py`、cfront Parser/Semantic/数组 Generator/IR Verifier/TAC Printer 测试，以及 `tests/cfront_array_vm_tests.py` 和 `tests/cfront_array_e2e_tests.py`。
 
 ### 2. 旧 DSL Python：145 项
 
@@ -91,6 +93,28 @@ cmake --build build --config Release --target cfront_v1_core_tests
 ```powershell
 python -B tests\cfront_v1_core_tests.py --exe build\bin\Release\cfront.exe
 ```
+
+### 5. cfront v1.1 数组测试 VM：14 项
+
+测试文件为 `tests/cfront_array_vm_tests.py`，被测实现为 `tests/cfront_array_test_vm.py`。它解析 TAC Printer 的规范文本，使用显式调用帧执行 v1.0 九种指令和 `ARRAY_ZERO`、`ARRAY_LOAD`、`ARRAY_STORE`。14 项覆盖全局/局部数组、递归帧隔离、多函数隔离、char 下标、边界访问、负/等于/大于长度的 LOAD/STORE trap、RHS 副作用保留、float 正负零/次正规数/NaN payload 传递、框架错误及 v1.0 标量运行时 trap。
+
+该 VM 明确标注为 **test-only reference interpreter**，不进入 C++ 生产库、`cfront` 或 CLI，不是生产 TAC VM。
+
+```powershell
+python -B tests\cfront_array_vm_tests.py
+```
+
+该脚本同时注册为 CTest `test_cfront_array_vm`。
+
+### 6. cfront v1.1 数组真实 E2E：12 项
+
+测试文件为 `tests/cfront_array_e2e_tests.py`。每项从真实 `.c` 文件启动当前构建的 `cfront.exe`，解析其规范 TAC，再交给测试 VM 执行，覆盖全局/局部 int/float/char 数组、递归隔离、if/else 与循环控制流、char 下标、动态 LOAD/STORE trap、函数传入越界下标、RHS 副作用后 STORE trap、合法边界、for 初始化和循环体重新 ZERO、函数调用数组元素及短路跳过越界访问。
+
+```powershell
+python -B tests\cfront_array_e2e_tests.py --exe build\bin\Release\cfront.exe
+```
+
+该脚本同时注册为 CTest `test_cfront_array_e2e`。
 
 ## 用例分类
 
@@ -236,11 +260,15 @@ Cannot open .../scripts/generate_poker_deck.gen
 
 ## 当前测试统计与已有 CI 验证
 
-- CTest：**8 项**。
+- CTest：**15 项**。
 - 旧 DSL Python：**145 项**，分类为 Lexer 6、Parser 24、IR/循环 56、CLI 11、Interpreter/示例 48。
 - cfront CLI：**15 项**。
 - cfront v1.0 Core E2E：**7 项**。
+- cfront v1.1 数组 VM 单元测试：**14 项**。
+- cfront v1.1 数组真实 E2E：**12 项**。
 
-已有 GitHub Actions 三平台验证结果：提交 `a8b0081` 对应的 CI Run `50791163291` 在 Windows、Ubuntu、macOS 上全部成功。每个平台均运行并通过 CTest 8/8、旧 DSL Python 145/145、cfront CLI 15/15 和 cfront v1.0 Core E2E 7/7。该结果来自已推送提交的 CI 运行，不是本次文档整改重新执行的三平台 CI。
+GitHub Actions 当前配置在 Windows、Ubuntu、macOS 上构建并运行 CTest 15 项、旧 DSL Python 145 项、cfront CLI 15 项和 v1.0 Core E2E 7 项；数组 VM 与数组 E2E 已注册为 CTest 第 14、15 项。
+
+仓库已有的三平台成功结果是提交 `a8b0081` 对应的 CI Run `50791163291`：Windows、Ubuntu、macOS 均通过 CTest 8/8、旧 DSL Python 145/145、cfront CLI 15/15 和 cfront v1.0 Core E2E 7/7。这是 v1.0 Core 的历史 CI 结果，不代表 v1.1 数组扩展已经完成远端 CI；v1.1 的最终本地构建与 15 项 CTest 结果需在统一提交后由新的 Actions 运行确认。
 
 历史验收记录与截图详见 [test_record.md](course_design/test_record.md)。

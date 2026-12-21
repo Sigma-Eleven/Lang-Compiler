@@ -271,6 +271,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_ir_verifier_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_ir_verifier COMMAND $<TARGET_FILE:cfront_ir_verifier_tests>)
+    set_tests_properties(test_cfront_ir_verifier PROPERTIES TIMEOUT 30)
 
     add_executable(cfront_tac_printer_tests tests/cfront_tac_printer_tests.cpp)
     target_include_directories(cfront_tac_printer_tests PRIVATE src/cfront)
@@ -282,6 +284,8 @@ if(BUILD_TESTING)
     set_target_properties(cfront_tac_printer_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
+    add_test(NAME test_cfront_tac_printer COMMAND $<TARGET_FILE:cfront_tac_printer_tests>)
+    set_tests_properties(test_cfront_tac_printer PROPERTIES TIMEOUT 30)
 
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
@@ -334,6 +338,25 @@ if(BUILD_TESTING)
             DEPENDS cfront
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             USES_TERMINAL
+        )
+        add_test(
+            NAME test_cfront_array_vm
+            COMMAND
+                ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cfront_array_vm_tests.py
+        )
+        add_test(
+            NAME test_cfront_array_e2e
+            COMMAND
+                ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cfront_array_e2e_tests.py
+                --exe $<TARGET_FILE:cfront>
+        )
+        set_tests_properties(
+            test_cfront_array_vm test_cfront_array_e2e
+            PROPERTIES
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                TIMEOUT 60
         )
     else()
         message(WARNING "Python 3 was not found; system tests are disabled")

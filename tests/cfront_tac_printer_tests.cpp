@@ -307,6 +307,252 @@ void testGeneratedLoopGolden()
         "generated loop");
 }
 
+void testGeneratedArrayDeclarationsGolden()
+{
+    std::unique_ptr<VerifiedTacProgram> verified =
+        generateVerified(
+            "int gi[3];\n"
+            "float gf[2];\n"
+            "char gc[4];\n"
+            "int scalar = 7;\n"
+            "int f(int i) {\n"
+            "  int li[2];\n"
+            "  float lf[3];\n"
+            "  char lc[4];\n"
+            "  int x = 1;\n"
+            "  return x;\n"
+            "}\n");
+    requireGolden(
+        *verified,
+        "GLOBAL s1 gi : int[3] = ZERO\n"
+        "GLOBAL s2 gf : float[2] = ZERO\n"
+        "GLOBAL s3 gc : char[4] = ZERO\n"
+        "GLOBAL s4 scalar : int = i:7\n"
+        "FUNCTION_BEGIN s5 f(int) -> int\n"
+        "  PARAM s6 i : int\n"
+        "  LOCAL s7 li : int[2]\n"
+        "  LOCAL s8 lf : float[3]\n"
+        "  LOCAL s9 lc : char[4]\n"
+        "  LOCAL s10 x : int\n"
+        "  BLOCK bb0:\n"
+        "    ARRAY_ZERO s7\n"
+        "    ARRAY_ZERO s8\n"
+        "    ARRAY_ZERO s9\n"
+        "    ASSIGN s10, i:0\n"
+        "    ASSIGN s10, i:1\n"
+        "    RETURN s10\n"
+        "FUNCTION_END s5\n",
+        "generated array declarations");
+}
+
+void testGeneratedArrayAccessGolden()
+{
+    std::unique_ptr<VerifiedTacProgram> verified =
+        generateVerified(
+            "int g[3];\n"
+            "int bump() { return 9; }\n"
+            "int f(int i, char ci) {\n"
+            "  int local[2];\n"
+            "  g[ci] = 7;\n"
+            "  local[i] = bump();\n"
+            "  return local[0] + g[1];\n"
+            "}\n");
+    requireGolden(
+        *verified,
+        "GLOBAL s1 g : int[3] = ZERO\n"
+        "FUNCTION_BEGIN s2 bump() -> int\n"
+        "  BLOCK bb0:\n"
+        "    RETURN i:9\n"
+        "FUNCTION_END s2\n"
+        "FUNCTION_BEGIN s3 f(int, char) -> int\n"
+        "  PARAM s4 i : int\n"
+        "  PARAM s5 ci : char\n"
+        "  LOCAL s6 local : int[2]\n"
+        "  BLOCK bb0:\n"
+        "    ARRAY_ZERO s6\n"
+        "    %t0 : int = CAST CHAR_TO_INT s5\n"
+        "    ARRAY_STORE s1[%t0], i:7\n"
+        "    %t1 : int = ASSIGN i:7\n"
+        "    %t2 : int = ASSIGN s4\n"
+        "    %t3 : int = CALL s2()\n"
+        "    ARRAY_STORE s6[%t2], %t3\n"
+        "    %t4 : int = ASSIGN %t3\n"
+        "    %t5 : int = ARRAY_LOAD s6[i:0]\n"
+        "    %t6 : int = ARRAY_LOAD s1[i:1]\n"
+        "    %t7 : int = BINARY ADD %t5, %t6\n"
+        "    RETURN %t7\n"
+        "FUNCTION_END s3\n",
+        "generated array access and assignment order");
+}
+
+void testStructuredArrayInstructionsGolden()
+{
+    TacProgram program;
+    program.symbols.push_back(TacSymbolInfo{
+        1, "gi", SymbolKind::GLOBAL_VARIABLE, TacType::INT,
+        std::nullopt, {}, false, 4U});
+    program.symbols.push_back(TacSymbolInfo{
+        2, "gf", SymbolKind::GLOBAL_VARIABLE, TacType::FLOAT,
+        std::nullopt, {}, false, 2U});
+    program.symbols.push_back(TacSymbolInfo{
+        3, "gc", SymbolKind::GLOBAL_VARIABLE, TacType::CHAR,
+        std::nullopt, {}, false, 3U});
+    program.symbols.push_back(TacSymbolInfo{
+        4, "f", SymbolKind::FUNCTION, TacType::VOID,
+        std::nullopt, {TacType::INT, TacType::CHAR}, true});
+    program.symbols.push_back(TacSymbolInfo{
+        5, "idx", SymbolKind::PARAMETER, TacType::INT,
+        SymbolId{4}, {}, false});
+    program.symbols.push_back(TacSymbolInfo{
+        6, "ci", SymbolKind::PARAMETER, TacType::CHAR,
+        SymbolId{4}, {}, false});
+    program.symbols.push_back(TacSymbolInfo{
+        7, "li", SymbolKind::LOCAL_VARIABLE, TacType::INT,
+        SymbolId{4}, {}, false, 2U});
+    program.symbols.push_back(TacSymbolInfo{
+        8, "lf", SymbolKind::LOCAL_VARIABLE, TacType::FLOAT,
+        SymbolId{4}, {}, false, 2U});
+    program.symbols.push_back(TacSymbolInfo{
+        9, "lc", SymbolKind::LOCAL_VARIABLE, TacType::CHAR,
+        SymbolId{4}, {}, false, 2U});
+    program.globals.push_back(TacGlobal{1, ArrayZeroInitializer{}});
+    program.globals.push_back(TacGlobal{2, ArrayZeroInitializer{}});
+    program.globals.push_back(TacGlobal{3, ArrayZeroInitializer{}});
+
+    TacFunction function;
+    function.symbol = 4;
+    function.sourceName = "f";
+    function.returnType = TacType::VOID;
+    function.parameters.push_back(TacParameter{5, TacType::INT, "idx"});
+    function.parameters.push_back(TacParameter{6, TacType::CHAR, "ci"});
+    function.locals.push_back(TacLocal{7, TacType::INT, "li"});
+    function.locals.push_back(TacLocal{8, TacType::FLOAT, "lf"});
+    function.locals.push_back(TacLocal{9, TacType::CHAR, "lc"});
+    function.entryBlock = 0;
+    function.tempCount = 5;
+
+    TacBlock entry;
+    entry.id = 0;
+    entry.instructions.push_back(ArrayZeroInstruction{7, {}});
+    entry.instructions.push_back(ArrayZeroInstruction{8, {}});
+    entry.instructions.push_back(ArrayZeroInstruction{9, {}});
+    entry.instructions.push_back(CastInstruction{
+        0, TacType::INT, CastKind::CHAR_TO_INT,
+        TacOperand{TacType::CHAR, SymbolRef{6}}, {}});
+    entry.instructions.push_back(ArrayLoadInstruction{
+        1, TacType::INT, 1,
+        TacOperand{TacType::INT, SymbolRef{5}}, {}});
+    entry.instructions.push_back(ArrayLoadInstruction{
+        2, TacType::FLOAT, 8,
+        TacOperand{TacType::INT, TempRef{0}}, {}});
+    entry.instructions.push_back(ArrayLoadInstruction{
+        3, TacType::CHAR, 9,
+        TacOperand{TacType::INT, IntConstant{1}}, {}});
+    entry.instructions.push_back(ArrayStoreInstruction{
+        7,
+        TacOperand{TacType::INT, TempRef{0}},
+        TacOperand{TacType::INT, TempRef{1}}, {}});
+    entry.instructions.push_back(ArrayStoreInstruction{
+        2,
+        TacOperand{TacType::INT, TempRef{0}},
+        TacOperand{
+            TacType::FLOAT,
+            FloatConstant{0x3ff8000000000000ULL}},
+        {}});
+    entry.instructions.push_back(ArrayStoreInstruction{
+        9,
+        TacOperand{TacType::INT, IntConstant{0}},
+        TacOperand{TacType::CHAR, TempRef{3}}, {}});
+    entry.instructions.push_back(AssignInstruction{
+        TacTarget{TacType::INT, TempRef{4}},
+        TacOperand{TacType::INT, TempRef{1}}, {}});
+    entry.instructions.push_back(ReturnInstruction{std::nullopt, {}});
+    function.blocks.push_back(std::move(entry));
+    program.functions.push_back(std::move(function));
+
+    std::unique_ptr<VerifiedTacProgram> verified =
+        verify(program);
+    requireGolden(
+        *verified,
+        "GLOBAL s1 gi : int[4] = ZERO\n"
+        "GLOBAL s2 gf : float[2] = ZERO\n"
+        "GLOBAL s3 gc : char[3] = ZERO\n"
+        "FUNCTION_BEGIN s4 f(int, char) -> void\n"
+        "  PARAM s5 idx : int\n"
+        "  PARAM s6 ci : char\n"
+        "  LOCAL s7 li : int[2]\n"
+        "  LOCAL s8 lf : float[2]\n"
+        "  LOCAL s9 lc : char[2]\n"
+        "  BLOCK bb0:\n"
+        "    ARRAY_ZERO s7\n"
+        "    ARRAY_ZERO s8\n"
+        "    ARRAY_ZERO s9\n"
+        "    %t0 : int = CAST CHAR_TO_INT s6\n"
+        "    %t1 : int = ARRAY_LOAD s1[s5]\n"
+        "    %t2 : float = ARRAY_LOAD s8[%t0]\n"
+        "    %t3 : char = ARRAY_LOAD s9[i:1]\n"
+        "    ARRAY_STORE s7[%t0], %t1\n"
+        "    ARRAY_STORE s2[%t0], f64:0x3ff8000000000000\n"
+        "    ARRAY_STORE s9[i:0], %t3\n"
+        "    %t4 : int = ASSIGN %t1\n"
+        "    RETURN\n"
+        "FUNCTION_END s4\n",
+        "structured array instructions");
+}
+
+void testGeneratedLoopArraysGolden()
+{
+    std::unique_ptr<VerifiedTacProgram> verified =
+        generateVerified(
+            "int f(int n) {\n"
+            "  int before[1];\n"
+            "  for (int initArray[2]; n > 0; n = n - 1) {\n"
+            "    int bodyArray[1];\n"
+            "    bodyArray[0] = before[0];\n"
+            "  }\n"
+            "  return before[0];\n"
+            "}\n"
+            "int main() { return f(0); }\n");
+    requireGolden(
+        *verified,
+        "FUNCTION_BEGIN s1 f(int) -> int\n"
+        "  PARAM s2 n : int\n"
+        "  LOCAL s3 before : int[1]\n"
+        "  LOCAL s4 initArray : int[2]\n"
+        "  LOCAL s5 bodyArray : int[1]\n"
+        "  BLOCK bb0:\n"
+        "    ARRAY_ZERO s3\n"
+        "    ARRAY_ZERO s4\n"
+        "    JUMP bb1\n"
+        "  BLOCK bb1:\n"
+        "    %t0 : int = ASSIGN s2\n"
+        "    %t1 : int = COMPARE GT %t0, i:0\n"
+        "    BRANCH %t1, bb2, bb3\n"
+        "  BLOCK bb2:\n"
+        "    ARRAY_ZERO s5\n"
+        "    %t2 : int = ARRAY_LOAD s3[i:0]\n"
+        "    ARRAY_STORE s5[i:0], %t2\n"
+        "    %t3 : int = ASSIGN %t2\n"
+        "    JUMP bb4\n"
+        "  BLOCK bb3:\n"
+        "    %t7 : int = ARRAY_LOAD s3[i:0]\n"
+        "    RETURN %t7\n"
+        "  BLOCK bb4:\n"
+        "    %t4 : int = ASSIGN s2\n"
+        "    %t5 : int = BINARY SUB %t4, i:1\n"
+        "    ASSIGN s2, %t5\n"
+        "    %t6 : int = ASSIGN %t5\n"
+        "    JUMP bb1\n"
+        "FUNCTION_END s1\n"
+        "FUNCTION_BEGIN s6 main() -> int\n"
+        "  BLOCK bb0:\n"
+        "    %t0 : int = ASSIGN i:0\n"
+        "    %t1 : int = CALL s1(%t0)\n"
+        "    RETURN %t1\n"
+        "FUNCTION_END s6\n",
+        "generated loop array initialization");
+}
+
 void testAllInstructionsAndCastsGolden()
 {
     TacProgram program;
@@ -598,6 +844,14 @@ int main()
          testGeneratedCallsAndTypesGolden},
         {"generated loop golden",
          testGeneratedLoopGolden},
+        {"generated array declarations golden",
+         testGeneratedArrayDeclarationsGolden},
+        {"generated array access golden",
+         testGeneratedArrayAccessGolden},
+        {"structured array instructions golden",
+         testStructuredArrayInstructionsGolden},
+        {"generated loop arrays golden",
+         testGeneratedLoopArraysGolden},
         {"all instructions and casts golden",
          testAllInstructionsAndCastsGolden}
     };

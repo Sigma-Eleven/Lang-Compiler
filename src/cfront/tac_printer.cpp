@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -84,6 +85,8 @@ std::string printGlobalInitializer(
     if (const auto *constant =
             std::get_if<TacConstant>(&initializer))
         return printConstant(*constant);
+    if (std::holds_alternative<ArrayZeroInitializer>(initializer))
+        return "ZERO";
     return {};
 }
 
@@ -127,6 +130,20 @@ std::string printTempTarget(
 {
     return printTemp(id) + " : " +
            tacTypeName(type);
+}
+
+std::string printValueType(
+    TacType type,
+    const std::optional<std::uint32_t> &arrayLength)
+{
+    std::string result = tacTypeName(type);
+    if (arrayLength)
+    {
+        result += '[';
+        result += unsignedDecimal(*arrayLength);
+        result += ']';
+    }
+    return result;
 }
 
 std::string printCallArguments(
@@ -251,6 +268,31 @@ std::string printInstruction(
         return "RETURN";
     }
 
+    if (const auto *zero =
+            std::get_if<ArrayZeroInstruction>(&instruction))
+    {
+        return "ARRAY_ZERO " + printSymbol(zero->array);
+    }
+
+    if (const auto *load =
+            std::get_if<ArrayLoadInstruction>(&instruction))
+    {
+        return printTempTarget(
+                   load->result, load->resultType) +
+               " = ARRAY_LOAD " +
+               printSymbol(load->array) +
+               "[" + printOperand(load->index) + "]";
+    }
+
+    if (const auto *store =
+            std::get_if<ArrayStoreInstruction>(&instruction))
+    {
+        return "ARRAY_STORE " +
+               printSymbol(store->array) +
+               "[" + printOperand(store->index) +
+               "], " + printOperand(store->value);
+    }
+
     return {};
 }
 
@@ -283,7 +325,8 @@ std::string TacPrinter::print(
         result += printSymbol(symbol->id);
         result += " " + symbol->sourceName;
         result += " : ";
-        result += tacTypeName(symbol->type);
+        result += printValueType(
+            symbol->type, symbol->arrayLength);
         result += " = ";
         result += printGlobalInitializer(global.initializer);
         result += '\n';
@@ -319,11 +362,16 @@ std::string TacPrinter::print(
 
         for (const TacLocal &local : function.locals)
         {
+            const TacSymbolInfo *symbol =
+                findSymbol(program, local.symbol);
+            if (symbol == nullptr)
+                continue;
             result += "  LOCAL ";
-            result += printSymbol(local.symbol);
-            result += " " + local.sourceName;
+            result += printSymbol(symbol->id);
+            result += " " + symbol->sourceName;
             result += " : ";
-            result += tacTypeName(local.type);
+            result += printValueType(
+                local.type, symbol->arrayLength);
             result += '\n';
         }
 

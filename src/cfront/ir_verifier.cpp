@@ -118,6 +118,16 @@ bool scalarTacType(TacType type) noexcept
            type == TacType::CHAR;
 }
 
+std::optional<std::uint64_t> arrayElementSize(
+    TacType type) noexcept
+{
+    if (type == TacType::CHAR)
+        return 1U;
+    if (type == TacType::INT || type == TacType::FLOAT)
+        return 8U;
+    return std::nullopt;
+}
+
 bool validSymbolKind(SymbolKind kind) noexcept
 {
     switch (kind)
@@ -355,10 +365,19 @@ void collectInstructionUsesAndDefinitions(
         if (returned->value)
             addOperandUse(*returned->value);
     }
-    else if (
-        std::holds_alternative<ArrayZeroInstruction>(instruction) ||
-        std::holds_alternative<ArrayLoadInstruction>(instruction) ||
-        std::holds_alternative<ArrayStoreInstruction>(instruction))
+    else if (const auto *load =
+                 std::get_if<ArrayLoadInstruction>(&instruction))
+    {
+        addOperandUse(load->index);
+        definitions.push_back(load->result);
+    }
+    else if (const auto *store =
+                 std::get_if<ArrayStoreInstruction>(&instruction))
+    {
+        addOperandUse(store->index);
+        addOperandUse(store->value);
+    }
+    else if (std::holds_alternative<ArrayZeroInstruction>(instruction))
     {
         return;
     }
@@ -475,6 +494,30 @@ private:
                 report("E_IR_INVALID_SYMBOL_TYPE",
                        label + " has an invalid TacType");
             }
+            if (symbol.arrayLength)
+            {
+                if (symbol.kind != SymbolKind::GLOBAL_VARIABLE &&
+                    symbol.kind != SymbolKind::LOCAL_VARIABLE)
+                {
+                    report("E_IR_ARRAY_METADATA",
+                           label +
+                               " is not a variable but carries arrayLength");
+                }
+                if (*symbol.arrayLength < 1U ||
+                    *symbol.arrayLength > 65536U)
+                {
+                    report("E_IR_INVALID_ARRAY_LENGTH",
+                           label + " has invalid arrayLength " +
+                               std::to_string(*symbol.arrayLength));
+                }
+                if (!scalarTacType(symbol.type))
+                {
+                    report("E_IR_ARRAY_ELEMENT_TYPE",
+                           label +
+                               " has invalid array element type " +
+                               typeName(symbol.type));
+                }
+            }
 
             if (symbol.kind == SymbolKind::FUNCTION)
             {
@@ -498,8 +541,9 @@ private:
                 continue;
             }
 
-            if (symbol.type == TacType::VOID ||
-                !scalarTacType(symbol.type))
+            if (!symbol.arrayLength &&
+                (symbol.type == TacType::VOID ||
+                 !scalarTacType(symbol.type)))
             {
                 report("E_IR_INVALID_SYMBOL_TYPE",
                        label + " variable type must be non-void scalar");
@@ -549,11 +593,14 @@ private:
                 }
             }
         }
+
     }
 
     void verifyGlobals()
     {
         std::unordered_set<SymbolId> mapped;
+        std::uint64_t arrayBytes = 0;
+        constexpr std::uint64_t kGlobalArrayLimit = 8388608U;
         for (std::size_t index = 0;
              index < program_.globals.size(); ++index)
         {
@@ -577,12 +624,56 @@ private:
                            " has multiple TacGlobal entries");
                 continue;
             }
-            const TacConstant *initializer =
+            const TacConstant *scalarInitializer =
                 std::get_if<TacConstant>(&global.initializer);
-            if (!scalarTacType(symbol->type) ||
-                initializer == nullptr ||
-                !constantMatchesType(
-                    *initializer, symbol->type))
+            const ArrayZeroInitializer *arrayInitializer =
+                std::get_if<ArrayZeroInitializer>(
+                    &global.initializer);
+            if (symbol->arrayLength)
+            {
+                if (!scalarTacType(symbol->type) ||
+                    arrayInitializer == nullptr)
+                {
+                    report("E_IR_GLOBAL_INITIALIZER_TYPE",
+                           "array global symbol " +
+                               std::to_string(symbol->id) +
+                               " requires ArrayZeroInitializer");
+                }
+                const auto elementSize =
+                    arrayElementSize(symbol->type);
+                if (elementSize && *symbol->arrayLength >= 1U &&
+                    *symbol->arrayLength <= 65536U)
+                {
+                    const std::uint64_t length =
+                        *symbol->arrayLength;
+                    if (length >
+                        std::numeric_limits<std::uint64_t>::max() /
+                            *elementSize)
+                    {
+                        report("E_IR_ARRAY_MEMORY_LIMIT",
+                               "global array storage overflows uint64");
+                    }
+                    else
+                    {
+                        const std::uint64_t bytes =
+                            length * *elementSize;
+                        if (bytes > kGlobalArrayLimit ||
+                            arrayBytes > kGlobalArrayLimit - bytes)
+                        {
+                            report("E_IR_ARRAY_MEMORY_LIMIT",
+                                   "global array storage exceeds 8 MiB");
+                        }
+                        else
+                        {
+                            arrayBytes += bytes;
+                        }
+                    }
+                }
+            }
+            else if (!scalarTacType(symbol->type) ||
+                     scalarInitializer == nullptr ||
+                     !constantMatchesType(
+                         *scalarInitializer, symbol->type))
             {
                 report("E_IR_GLOBAL_INITIALIZER_TYPE",
                        "global symbol " +
@@ -741,6 +832,14 @@ private:
                        {}, &function);
                 continue;
             }
+            if (parameterSymbol->arrayLength)
+            {
+                report("E_IR_ARRAY_METADATA",
+                       "parameter symbol " +
+                           std::to_string(parameter.symbol) +
+                           " cannot carry arrayLength",
+                       {}, &function);
+            }
             if (!parameters.insert(parameter.symbol).second)
             {
                 report("E_IR_PARAMETER_MISMATCH",
@@ -781,6 +880,8 @@ private:
         }
 
         std::unordered_set<SymbolId> locals;
+        std::uint64_t localArrayBytes = 0;
+        constexpr std::uint64_t kLocalArrayLimit = 1048576U;
         for (std::size_t index = 0; index < function.locals.size(); ++index)
         {
             const TacLocal &local = function.locals[index];
@@ -796,7 +897,9 @@ private:
                        {}, &function);
                 continue;
             }
-            if (!locals.insert(local.symbol).second)
+            const bool firstOccurrence =
+                locals.insert(local.symbol).second;
+            if (!firstOccurrence)
             {
                 report("E_IR_LOCAL_MISMATCH",
                        "local symbol " +
@@ -811,6 +914,60 @@ private:
                 report("E_IR_LOCAL_MISMATCH",
                        "local type or sourceName metadata is inconsistent",
                        {}, &function);
+            }
+            if (localSymbol->arrayLength)
+            {
+                const std::uint32_t length =
+                    *localSymbol->arrayLength;
+                if (length < 1U || length > 65536U)
+                {
+                    report("E_IR_INVALID_ARRAY_LENGTH",
+                           "local array symbol " +
+                               std::to_string(local.symbol) +
+                               " has invalid arrayLength " +
+                               std::to_string(length),
+                           {}, &function);
+                }
+                else if (firstOccurrence)
+                {
+                    const auto elementSize =
+                        arrayElementSize(localSymbol->type);
+                    if (!elementSize)
+                    {
+                        report("E_IR_ARRAY_ELEMENT_TYPE",
+                               "local array symbol " +
+                                   std::to_string(local.symbol) +
+                                   " has invalid element type",
+                               {}, &function);
+                    }
+                    else if (
+                        static_cast<std::uint64_t>(length) >
+                        std::numeric_limits<std::uint64_t>::max() /
+                            *elementSize)
+                    {
+                        report("E_IR_ARRAY_MEMORY_LIMIT",
+                               "local array storage overflows uint64",
+                               {}, &function);
+                    }
+                    else
+                    {
+                        const std::uint64_t bytes =
+                            static_cast<std::uint64_t>(length) *
+                            *elementSize;
+                        if (bytes > kLocalArrayLimit ||
+                            localArrayBytes >
+                                kLocalArrayLimit - bytes)
+                        {
+                            report("E_IR_ARRAY_MEMORY_LIMIT",
+                                   "local array storage exceeds 1 MiB",
+                                   {}, &function);
+                        }
+                        else
+                        {
+                            localArrayBytes += bytes;
+                        }
+                    }
+                }
             }
         }
         for (const TacSymbolInfo &candidate : program_.symbols)
@@ -882,6 +1039,8 @@ private:
             verifyTempMustAssignment(
                 function, definedTempIds,
                 predecessors, reachable, entryIndex);
+            verifyArrayInitialization(
+                function, predecessors, reachable, entryIndex);
             verifyCallSnapshots(
                 function, definitions, predecessors, reachable,
                 entryIndex);
@@ -1011,15 +1170,60 @@ private:
                             &instruction);
                     }
                 }
+                else if (const auto *load =
+                             std::get_if<ArrayLoadInstruction>(
+                                 &instruction))
+                {
+                    addDefinition(
+                        load->result, load->resultType,
+                        blockIndex, instructionIndex,
+                        &instruction);
+                }
                 else if (
                     std::holds_alternative<ArrayZeroInstruction>(
-                        instruction) ||
-                    std::holds_alternative<ArrayLoadInstruction>(
                         instruction) ||
                     std::holds_alternative<ArrayStoreInstruction>(
                         instruction))
                 {
                     continue;
+                }
+            }
+        }
+
+        std::vector<TempId> duplicateResultIds;
+        for (const auto &entry : definitions)
+        {
+            if (entry.second.size() <= 1U)
+                continue;
+            duplicateResultIds.push_back(entry.first);
+        }
+        std::sort(
+            duplicateResultIds.begin(),
+            duplicateResultIds.end());
+        for (const TempId id : duplicateResultIds)
+        {
+            const auto found = definitions.find(id);
+            if (found == definitions.end())
+                continue;
+            for (const DefinitionSite &site : found->second)
+            {
+                if (std::holds_alternative<ArrayLoadInstruction>(
+                        *site.instruction))
+                {
+                    report("E_IR_ARRAY_LOAD_RESULT_DUPLICATE",
+                           "ARRAY_LOAD result TempId " +
+                               std::to_string(id) +
+                               " must have exactly one definition",
+                           instructionSpan(*site.instruction),
+                           &function, site.blockIndex,
+                           site.instructionIndex);
+                    report("E_IR_INVALID_ARRAY_LOAD",
+                           "ARRAY_LOAD result TempId " +
+                               std::to_string(id) +
+                               " is defined more than once",
+                           instructionSpan(*site.instruction),
+                           &function, site.blockIndex,
+                           site.instructionIndex);
                 }
             }
         }
@@ -1101,6 +1305,15 @@ private:
             {
                 report("E_IR_SYMBOL_KIND_MISMATCH",
                        "operand references a non-variable symbol",
+                       {}, &function, blockIndex,
+                       instructionIndex);
+                return false;
+            }
+            if (symbol->arrayLength)
+            {
+                report("E_IR_ARRAY_AS_SCALAR",
+                       "operand references an array SymbolId " +
+                           std::to_string(symbolRef->id),
                        {}, &function, blockIndex,
                        instructionIndex);
                 return false;
@@ -1207,6 +1420,15 @@ private:
                        instructionIndex);
                 return false;
             }
+            if (symbol->arrayLength)
+            {
+                report("E_IR_ARRAY_AS_SCALAR",
+                       "target references an array SymbolId " +
+                           std::to_string(symbolRef->id),
+                       {}, &function, blockIndex,
+                       instructionIndex);
+                return false;
+            }
             if (symbol->kind != SymbolKind::GLOBAL_VARIABLE &&
                 symbol->ownerFunction != function.symbol)
             {
@@ -1263,7 +1485,7 @@ private:
         return true;
     }
 
-    void validateResultTemp(
+    bool validateResultTemp(
         TempId id,
         TacType expectedType,
         const TacFunction &function,
@@ -1279,14 +1501,16 @@ private:
                        " is outside tempCount",
                    {}, &function, blockIndex,
                    instructionIndex);
-            return;
+            return false;
         }
+        bool valid = true;
         if (!scalarTacType(expectedType))
         {
             report("E_IR_INVALID_INSTRUCTION_TYPE",
                    "result type must be non-void scalar",
                    {}, &function, blockIndex,
                    instructionIndex);
+            valid = false;
         }
         const auto found = tempTypes.find(id);
         if (found == tempTypes.end() ||
@@ -1296,7 +1520,9 @@ private:
                    "result type conflicts with TempId definition type",
                    {}, &function, blockIndex,
                    instructionIndex);
+            valid = false;
         }
+        return valid;
     }
 
     void verifyAllInstructionSchemas(
@@ -1504,21 +1730,210 @@ private:
         if (std::holds_alternative<JumpInstruction>(instruction))
             return;
 
-        if (std::holds_alternative<ArrayZeroInstruction>(instruction) ||
-            std::holds_alternative<ArrayLoadInstruction>(instruction) ||
-            std::holds_alternative<ArrayStoreInstruction>(instruction))
+        if (const auto *zero =
+                std::get_if<ArrayZeroInstruction>(&instruction))
         {
-            report("E_IR_INVALID_INSTRUCTION",
-                   "array instruction verification is not part of the "
-                   "pre-6E verifier",
-                   instructionSpan(instruction), &function,
-                   blockIndex, instructionIndex);
+            verifyArrayZeroInstruction(
+                *zero, function, blockIndex, instructionIndex);
+            return;
+        }
+
+        if (const auto *load =
+                std::get_if<ArrayLoadInstruction>(&instruction))
+        {
+            verifyArrayLoadInstruction(
+                *load, function, tempTypes,
+                blockIndex, instructionIndex);
+            return;
+        }
+
+        if (const auto *store =
+                std::get_if<ArrayStoreInstruction>(&instruction))
+        {
+            verifyArrayStoreInstruction(
+                *store, function, tempTypes,
+                blockIndex, instructionIndex);
             return;
         }
 
         report("E_IR_INVALID_INSTRUCTION",
                "instruction variant is not supported",
                {}, &function, blockIndex, instructionIndex);
+    }
+
+    void verifyArrayZeroInstruction(
+        const ArrayZeroInstruction &zero,
+        const TacFunction &function,
+        std::size_t blockIndex,
+        std::size_t instructionIndex)
+    {
+        const TacSymbolInfo *array = symbolById(zero.array);
+        if (array == nullptr)
+        {
+            report("E_IR_UNKNOWN_SYMBOL",
+                   "ARRAY_ZERO references unknown SymbolId " +
+                       std::to_string(zero.array),
+                   zero.span, &function, blockIndex,
+                   instructionIndex);
+            return;
+        }
+        if (array->kind != SymbolKind::LOCAL_VARIABLE ||
+            array->ownerFunction != function.symbol ||
+            !array->arrayLength)
+        {
+            report("E_IR_INVALID_ARRAY_ZERO",
+                   "ARRAY_ZERO requires an owned local array symbol",
+                   zero.span, &function, blockIndex,
+                   instructionIndex);
+            return;
+        }
+        if (*array->arrayLength < 1U ||
+            *array->arrayLength > 65536U)
+        {
+            report("E_IR_INVALID_ARRAY_LENGTH",
+                   "ARRAY_ZERO target has invalid arrayLength",
+                   zero.span, &function, blockIndex,
+                   instructionIndex);
+        }
+        if (!arrayElementSize(array->type))
+        {
+            report("E_IR_ARRAY_ELEMENT_TYPE",
+                   "ARRAY_ZERO target has invalid element type",
+                   zero.span, &function, blockIndex,
+                   instructionIndex);
+        }
+    }
+
+    void verifyArrayLoadInstruction(
+        const ArrayLoadInstruction &load,
+        const TacFunction &function,
+        const std::unordered_map<TempId, TacType> &tempTypes,
+        std::size_t blockIndex,
+        std::size_t instructionIndex)
+    {
+        const TacSymbolInfo *array = symbolById(load.array);
+        bool arrayOk = array != nullptr && array->arrayLength.has_value();
+        if (!arrayOk ||
+            (array->kind != SymbolKind::GLOBAL_VARIABLE &&
+             (array->kind != SymbolKind::LOCAL_VARIABLE ||
+              array->ownerFunction != function.symbol)))
+        {
+            report("E_IR_ARRAY_SYMBOL_KIND",
+                   "ARRAY_LOAD array is not a visible array symbol",
+                   load.span, &function, blockIndex,
+                   instructionIndex);
+            arrayOk = false;
+        }
+        else if (*array->arrayLength < 1U ||
+                 *array->arrayLength > 65536U)
+        {
+            report("E_IR_INVALID_ARRAY_LENGTH",
+                   "ARRAY_LOAD array has invalid arrayLength",
+                   load.span, &function, blockIndex,
+                   instructionIndex);
+            arrayOk = false;
+        }
+
+        const bool indexOk = validateOperand(
+            load.index, function, tempTypes,
+            blockIndex, instructionIndex);
+        const bool indexTypeOk =
+            indexOk && load.index.type == TacType::INT;
+        if (!indexTypeOk)
+        {
+            report("E_IR_ARRAY_INDEX_TYPE",
+                   "ARRAY_LOAD index must be an INT operand",
+                   load.span, &function, blockIndex,
+                   instructionIndex);
+        }
+
+        const bool resultOk = validateResultTemp(
+            load.result, load.resultType,
+            function, tempTypes, blockIndex,
+            instructionIndex);
+        const bool elementTypeOk =
+            scalarTacType(load.resultType) &&
+            (!arrayOk || load.resultType == array->type);
+        if (!elementTypeOk)
+        {
+            report("E_IR_ARRAY_ELEMENT_TYPE",
+                   "ARRAY_LOAD result type does not match element type",
+                   load.span, &function, blockIndex,
+                   instructionIndex);
+        }
+        if (!arrayOk || !indexTypeOk || !resultOk ||
+            !elementTypeOk)
+        {
+            report("E_IR_INVALID_ARRAY_LOAD",
+                   "ARRAY_LOAD array, index, or result is invalid",
+                   load.span, &function, blockIndex,
+                   instructionIndex);
+        }
+    }
+
+    void verifyArrayStoreInstruction(
+        const ArrayStoreInstruction &store,
+        const TacFunction &function,
+        const std::unordered_map<TempId, TacType> &tempTypes,
+        std::size_t blockIndex,
+        std::size_t instructionIndex)
+    {
+        const TacSymbolInfo *array = symbolById(store.array);
+        bool arrayOk = array != nullptr && array->arrayLength.has_value();
+        if (!arrayOk ||
+            (array->kind != SymbolKind::GLOBAL_VARIABLE &&
+             (array->kind != SymbolKind::LOCAL_VARIABLE ||
+              array->ownerFunction != function.symbol)))
+        {
+            report("E_IR_ARRAY_SYMBOL_KIND",
+                   "ARRAY_STORE array is not a visible array symbol",
+                   store.span, &function, blockIndex,
+                   instructionIndex);
+            arrayOk = false;
+        }
+        else if (*array->arrayLength < 1U ||
+                 *array->arrayLength > 65536U)
+        {
+            report("E_IR_INVALID_ARRAY_LENGTH",
+                   "ARRAY_STORE array has invalid arrayLength",
+                   store.span, &function, blockIndex,
+                   instructionIndex);
+            arrayOk = false;
+        }
+
+        const bool indexOk = validateOperand(
+            store.index, function, tempTypes,
+            blockIndex, instructionIndex);
+        const bool indexTypeOk =
+            indexOk && store.index.type == TacType::INT;
+        if (!indexTypeOk)
+        {
+            report("E_IR_ARRAY_INDEX_TYPE",
+                   "ARRAY_STORE index must be an INT operand",
+                   store.span, &function, blockIndex,
+                   instructionIndex);
+        }
+
+        const bool valueOk = validateOperand(
+            store.value, function, tempTypes,
+            blockIndex, instructionIndex);
+        const bool elementTypeOk =
+            valueOk &&
+            (!arrayOk || store.value.type == array->type);
+        if (!elementTypeOk)
+        {
+            report("E_IR_ARRAY_ELEMENT_TYPE",
+                   "ARRAY_STORE value type does not match element type",
+                   store.span, &function, blockIndex,
+                   instructionIndex);
+        }
+        if (!arrayOk || !indexTypeOk || !elementTypeOk)
+        {
+            report("E_IR_INVALID_ARRAY_STORE",
+                   "ARRAY_STORE array, index, or value is invalid",
+                   store.span, &function, blockIndex,
+                   instructionIndex);
+        }
     }
 
     void verifyCallInstruction(
@@ -1971,6 +2386,141 @@ private:
             if (!reachable[blockIndex])
                 continue;
             (void)transferBits(
+                function.blocks[blockIndex], in[blockIndex],
+                blockIndex, true);
+        }
+    }
+
+    void verifyArrayInitialization(
+        const TacFunction &function,
+        const std::vector<std::vector<std::size_t>> &predecessors,
+        const std::vector<bool> &reachable,
+        const std::optional<std::size_t> &entryIndex)
+    {
+        if (!entryIndex)
+            return;
+
+        std::vector<SymbolId> universe;
+        std::unordered_set<SymbolId> seen;
+        for (const TacLocal &local : function.locals)
+        {
+            const TacSymbolInfo *symbol = symbolById(local.symbol);
+            if (symbol != nullptr && symbol->arrayLength &&
+                seen.insert(local.symbol).second)
+                universe.push_back(local.symbol);
+        }
+        if (universe.empty())
+            return;
+        std::sort(universe.begin(), universe.end());
+
+        std::unordered_map<SymbolId, std::size_t> arrayIndex;
+        for (std::size_t index = 0; index < universe.size(); ++index)
+            arrayIndex.emplace(universe[index], index);
+
+        const std::size_t universeSize = universe.size();
+        const TempBitSet all = TempBitSet::full(universeSize);
+        const TempBitSet none((universeSize + 63U) / 64U);
+        std::vector<TempBitSet> in(function.blocks.size(), all);
+        std::vector<TempBitSet> out(function.blocks.size(), all);
+        in[*entryIndex] = none;
+
+        const auto transfer =
+            [&](const TacBlock &block, const TempBitSet &inputBits,
+                std::size_t blockIndex, bool diagnose) -> TempBitSet
+        {
+            TempBitSet state = inputBits;
+            for (std::size_t instructionIndex = 0;
+                 instructionIndex < block.instructions.size();
+                 ++instructionIndex)
+            {
+                const TacInstruction &instruction =
+                    block.instructions[instructionIndex];
+                const SymbolId *usedArray = nullptr;
+                if (const auto *load =
+                        std::get_if<ArrayLoadInstruction>(&instruction))
+                    usedArray = &load->array;
+                else if (const auto *store =
+                             std::get_if<ArrayStoreInstruction>(&instruction))
+                    usedArray = &store->array;
+
+                if (usedArray != nullptr)
+                {
+                    const auto found = arrayIndex.find(*usedArray);
+                    if (found != arrayIndex.end() &&
+                        !state.test(found->second) && diagnose)
+                    {
+                        report("E_IR_ARRAY_NOT_INITIALIZED",
+                               "local array SymbolId " +
+                                   std::to_string(*usedArray) +
+                                   " is not definitely initialized",
+                               instructionSpan(instruction),
+                               &function, blockIndex,
+                               instructionIndex);
+                    }
+                    continue;
+                }
+
+                const auto *zero =
+                    std::get_if<ArrayZeroInstruction>(&instruction);
+                if (zero == nullptr)
+                    continue;
+                const auto found = arrayIndex.find(zero->array);
+                if (found != arrayIndex.end())
+                    state.set(found->second);
+            }
+            return state;
+        };
+
+        out[*entryIndex] =
+            transfer(function.blocks[*entryIndex], none,
+                     *entryIndex, false);
+
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (std::size_t blockIndex = 0;
+                 blockIndex < function.blocks.size(); ++blockIndex)
+            {
+                if (blockIndex == *entryIndex || !reachable[blockIndex])
+                    continue;
+
+                TempBitSet nextIn = all;
+                bool hasReachablePredecessor = false;
+                for (const std::size_t predecessor :
+                     predecessors[blockIndex])
+                {
+                    if (!reachable[predecessor])
+                        continue;
+                    if (!hasReachablePredecessor)
+                    {
+                        nextIn = out[predecessor];
+                        hasReachablePredecessor = true;
+                    }
+                    else
+                    {
+                        nextIn.intersectWith(out[predecessor]);
+                    }
+                }
+                const TempBitSet nextOut =
+                    transfer(function.blocks[blockIndex], nextIn,
+                             blockIndex, false);
+                if (nextIn != in[blockIndex] ||
+                    nextOut != out[blockIndex])
+                {
+                    in[blockIndex] = nextIn;
+                    out[blockIndex] = nextOut;
+                    changed = true;
+                }
+            }
+        }
+
+        for (std::size_t blockIndex = 0;
+             blockIndex < function.blocks.size(); ++blockIndex)
+        {
+            if (!reachable[blockIndex])
+                continue;
+            (void)transfer(
                 function.blocks[blockIndex], in[blockIndex],
                 blockIndex, true);
         }

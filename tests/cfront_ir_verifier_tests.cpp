@@ -4,6 +4,7 @@
 #include "cfront/semantic_analyzer.hpp"
 #include "cfront/tac_generator.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -182,6 +183,25 @@ TacInstruction &instructionAt(
 {
     return function.blocks.at(blockIndex)
         .instructions.at(instructionIndex);
+}
+
+template <typename T>
+std::size_t instructionIndexIn(
+    const TacBlock &block, std::size_t start = 0)
+{
+    for (std::size_t index = start;
+         index < block.instructions.size(); ++index)
+    {
+        if (std::holds_alternative<T>(block.instructions[index]))
+            return index;
+    }
+    throw Failure("missing instruction alternative");
+}
+
+TacSymbolInfo &symbolNamedMutable(
+    TacProgram &program, const std::string &name)
+{
+    return symbolById(program, symbolNamed(program, name).id);
 }
 
 TacProgram makeDiamondProgram(
@@ -1289,6 +1309,670 @@ void testCrossFunctionTempRange()
         "TempRef from another function is out of range");
 }
 
+TacProgram makeBranchArrayProgram(
+    bool zeroEntry, bool zeroThen, bool zeroElse,
+    bool zeroOtherThen = false, bool zeroOtherElse = false)
+{
+    TacProgram program;
+    program.symbols.push_back(TacSymbolInfo{
+        1, "f", SymbolKind::FUNCTION, TacType::VOID,
+        std::nullopt, {TacType::INT}, true});
+    program.symbols.push_back(TacSymbolInfo{
+        2, "condition", SymbolKind::PARAMETER, TacType::INT,
+        SymbolId{1}, {}, false});
+    TacSymbolInfo arrayA{
+        3, "a", SymbolKind::LOCAL_VARIABLE, TacType::INT,
+        SymbolId{1}, {}, false, 2U};
+    TacSymbolInfo arrayB{
+        4, "b", SymbolKind::LOCAL_VARIABLE, TacType::FLOAT,
+        SymbolId{1}, {}, false, 3U};
+    program.symbols.push_back(arrayA);
+    program.symbols.push_back(arrayB);
+
+    TacFunction function;
+    function.symbol = 1;
+    function.sourceName = "f";
+    function.returnType = TacType::VOID;
+    function.parameters.push_back(TacParameter{2, TacType::INT, "condition"});
+    function.locals.push_back(TacLocal{3, TacType::INT, "a"});
+    function.locals.push_back(TacLocal{4, TacType::FLOAT, "b"});
+    function.entryBlock = 0;
+    function.tempCount = 1;
+
+    TacBlock entry;
+    entry.id = 0;
+    if (zeroEntry)
+        entry.instructions.push_back(ArrayZeroInstruction{4, {}});
+    entry.instructions.push_back(BranchInstruction{
+        TacOperand{TacType::INT, SymbolRef{2}}, 1, 2, {}});
+    function.blocks.push_back(std::move(entry));
+
+    TacBlock thenBlock;
+    thenBlock.id = 1;
+    if (zeroThen)
+        thenBlock.instructions.push_back(ArrayZeroInstruction{4, {}});
+    if (zeroOtherThen)
+        thenBlock.instructions.push_back(ArrayZeroInstruction{3, {}});
+    thenBlock.instructions.push_back(JumpInstruction{3, {}});
+    function.blocks.push_back(std::move(thenBlock));
+
+    TacBlock elseBlock;
+    elseBlock.id = 2;
+    if (zeroElse)
+        elseBlock.instructions.push_back(ArrayZeroInstruction{4, {}});
+    if (zeroOtherElse)
+        elseBlock.instructions.push_back(ArrayZeroInstruction{3, {}});
+    elseBlock.instructions.push_back(JumpInstruction{3, {}});
+    function.blocks.push_back(std::move(elseBlock));
+
+    TacBlock join;
+    join.id = 3;
+    join.instructions.push_back(ArrayLoadInstruction{
+        0, TacType::FLOAT, 4,
+        TacOperand{TacType::INT, TacConstant{IntConstant{0}}}, {}});
+    join.instructions.push_back(ReturnInstruction{std::nullopt, {}});
+    function.blocks.push_back(std::move(join));
+    program.functions.push_back(std::move(function));
+    return program;
+}
+
+TacProgram makeLoopArrayProgram(
+    bool zeroEntry, bool zeroBody, bool loadBeforeZero,
+    bool loadHeader)
+{
+    TacProgram program;
+    program.symbols.push_back(TacSymbolInfo{
+        1, "f", SymbolKind::FUNCTION, TacType::VOID,
+        std::nullopt, {TacType::INT}, true});
+    program.symbols.push_back(TacSymbolInfo{
+        2, "n", SymbolKind::PARAMETER, TacType::INT,
+        SymbolId{1}, {}, false});
+    program.symbols.push_back(TacSymbolInfo{
+        3, "a", SymbolKind::LOCAL_VARIABLE, TacType::INT,
+        SymbolId{1}, {}, false, 2U});
+
+    TacFunction function;
+    function.symbol = 1;
+    function.sourceName = "f";
+    function.returnType = TacType::VOID;
+    function.parameters.push_back(TacParameter{2, TacType::INT, "n"});
+    function.locals.push_back(TacLocal{3, TacType::INT, "a"});
+    function.entryBlock = 0;
+    function.tempCount = 1;
+    const TacOperand index{
+        TacType::INT, TacConstant{IntConstant{0}}};
+
+    TacBlock entry;
+    entry.id = 0;
+    if (zeroEntry)
+        entry.instructions.push_back(ArrayZeroInstruction{3, {}});
+    entry.instructions.push_back(JumpInstruction{1, {}});
+    function.blocks.push_back(std::move(entry));
+
+    TacBlock header;
+    header.id = 1;
+    if (loadHeader)
+        header.instructions.push_back(ArrayLoadInstruction{
+            0, TacType::INT, 3, index, {}});
+    header.instructions.push_back(BranchInstruction{
+        TacOperand{TacType::INT, SymbolRef{2}}, 2, 3, {}});
+    function.blocks.push_back(std::move(header));
+
+    TacBlock body;
+    body.id = 2;
+    if (loadBeforeZero)
+        body.instructions.push_back(ArrayLoadInstruction{
+            0, TacType::INT, 3, index, {}});
+    if (zeroBody)
+        body.instructions.push_back(ArrayZeroInstruction{3, {}});
+    if (!loadBeforeZero && !loadHeader)
+        body.instructions.push_back(ArrayLoadInstruction{
+            0, TacType::INT, 3, index, {}});
+    body.instructions.push_back(JumpInstruction{1, {}});
+    function.blocks.push_back(std::move(body));
+
+    TacBlock exit;
+    exit.id = 3;
+    exit.instructions.push_back(ReturnInstruction{std::nullopt, {}});
+    function.blocks.push_back(std::move(exit));
+    program.functions.push_back(std::move(function));
+    return program;
+}
+
+TacProgram makeLocalBudgetProgram(
+    bool overflow, bool independentFunctions = false)
+{
+    TacProgram program;
+    auto addFunction = [&](SymbolId functionId, SymbolId firstLocal,
+                           SymbolId secondLocal, const char *first,
+                           const char *second)
+    {
+        program.symbols.push_back(TacSymbolInfo{
+            functionId, first, SymbolKind::FUNCTION, TacType::VOID,
+            std::nullopt, {}, true});
+        program.symbols.push_back(TacSymbolInfo{
+            firstLocal, first, SymbolKind::LOCAL_VARIABLE,
+            TacType::INT, SymbolId{functionId}, {}, false, 65536U});
+        program.symbols.push_back(TacSymbolInfo{
+            secondLocal, second, SymbolKind::LOCAL_VARIABLE,
+            TacType::FLOAT, SymbolId{functionId}, {}, false, 65536U});
+        TacFunction function;
+        function.symbol = functionId;
+        function.sourceName = first;
+        function.returnType = TacType::VOID;
+        function.locals.push_back(TacLocal{
+            firstLocal, TacType::INT, first});
+        function.locals.push_back(TacLocal{
+            secondLocal, TacType::FLOAT, second});
+        if (overflow)
+        {
+            const SymbolId extraId = secondLocal + 100U;
+            program.symbols.push_back(TacSymbolInfo{
+                extraId, "overflow", SymbolKind::LOCAL_VARIABLE,
+                TacType::CHAR, SymbolId{functionId}, {}, false, 1U});
+            function.locals.push_back(TacLocal{
+                extraId, TacType::CHAR, "overflow"});
+        }
+        function.entryBlock = 0;
+        function.tempCount = 0;
+        function.blocks.push_back(TacBlock{
+            0, {ReturnInstruction{std::nullopt, {}}}});
+        program.functions.push_back(std::move(function));
+    };
+
+    addFunction(1, 2, 3, "f", "second");
+    if (independentFunctions)
+        addFunction(10, 11, 12, "g", "secondG");
+    return program;
+}
+
+void testGeneratedArrayProgramsAreValid()
+{
+    const std::vector<std::string> sources{
+        "int g[2];\n"
+        "int f(int i) {\n"
+        "  int a[3]; float b[2]; char c[4];\n"
+        "  a[i] = g[1]; b[i] = a[0]; c[i] = 'x';\n"
+        "  return a[i];\n"
+        "}\n",
+        "int f(int n) {\n"
+        "  int before[1];\n"
+        "  for (int loopArray[2]; n > 0; n = n - 1) {\n"
+        "    int bodyArray[1]; bodyArray[0] = before[0];\n"
+        "  }\n"
+        "  return before[0];\n"
+        "}\n"
+    };
+    for (const std::string &source : sources)
+        requireValid(generateProgram(source), "generated array TAC");
+}
+
+void testArraySymbolAndDeclarationNegatives()
+{
+    TacProgram base = generateProgram(
+        "int g[2];\n"
+        "int scalar;\n"
+        "int f(int p) {\n"
+        "  int a[3];\n"
+        "  int x = 1;\n"
+        "  x = 2;\n"
+        "  return a[0] + scalar;\n"
+        "}\n");
+    requireValid(base, "array symbol negative fixture");
+
+    {
+        TacProgram program = base;
+        symbolNamedMutable(program, "g").arrayLength = 0U;
+        requireInvalid(program, "E_IR_INVALID_ARRAY_LENGTH",
+                       "zero array length");
+    }
+    {
+        TacProgram program = base;
+        symbolNamedMutable(program, "g").arrayLength = 65537U;
+        requireInvalid(program, "E_IR_INVALID_ARRAY_LENGTH",
+                       "oversized array length");
+    }
+    {
+        TacProgram program = base;
+        symbolNamedMutable(program, "g").type = TacType::VOID;
+        requireInvalid(program, "E_IR_ARRAY_ELEMENT_TYPE",
+                       "void array element");
+    }
+    {
+        TacProgram program = base;
+        symbolNamedMutable(program, "g").arrayLength = 0xFFFFFFFFU;
+        requireInvalid(program, "E_IR_INVALID_ARRAY_LENGTH",
+                       "UINT32_MAX array length");
+    }
+    {
+        TacProgram program = base;
+        symbolNamedMutable(program, "p").arrayLength = 2U;
+        requireInvalid(program, "E_IR_ARRAY_METADATA",
+                       "array parameter metadata");
+    }
+    {
+        TacProgram program = base;
+        symbolNamedMutable(program, "f").arrayLength = 2U;
+        requireInvalid(program, "E_IR_ARRAY_METADATA",
+                       "array function metadata");
+    }
+    {
+        TacProgram program = base;
+        const SymbolId gId = symbolNamed(program, "g").id;
+        program.globals.erase(program.globals.begin());
+        requireInvalid(program, "E_IR_GLOBAL_MAPPING",
+                       "missing global array declaration",
+                       std::to_string(gId));
+    }
+    {
+        TacProgram program = base;
+        const SymbolId gId = symbolNamed(program, "g").id;
+        program.globals.push_back(TacGlobal{gId, ArrayZeroInitializer{}});
+        requireInvalid(program, "E_IR_GLOBAL_MAPPING",
+                       "duplicate global array declaration");
+    }
+    {
+        TacProgram program = base;
+        TacGlobal &global = program.globals[0];
+        global.initializer = TacConstant{IntConstant{0}};
+        requireInvalid(program, "E_IR_GLOBAL_INITIALIZER_TYPE",
+                       "array with scalar initializer");
+    }
+    {
+        TacProgram program = base;
+        TacGlobal &scalarGlobal = program.globals[1];
+        scalarGlobal.initializer = ArrayZeroInitializer{};
+        requireInvalid(program, "E_IR_GLOBAL_INITIALIZER_TYPE",
+                       "scalar with array initializer");
+    }
+    {
+        TacProgram program = base;
+        TacFunction &f = functionNamed(program, "f");
+        f.locals.erase(f.locals.begin());
+        requireInvalid(program, "E_IR_LOCAL_MISMATCH",
+                       "missing local array declaration");
+    }
+    {
+        TacProgram program = base;
+        TacFunction &f = functionNamed(program, "f");
+        f.locals.push_back(f.locals[0]);
+        requireInvalid(program, "E_IR_LOCAL_MISMATCH",
+                       "duplicate local array declaration");
+    }
+    {
+        TacProgram program = base;
+        TacFunction &f = functionNamed(program, "f");
+        const SymbolId aId = symbolNamed(program, "a").id;
+        for (TacInstruction &instruction :
+             f.blocks[0].instructions)
+        {
+            if (auto *binary =
+                    std::get_if<BinaryInstruction>(&instruction))
+            {
+                if (binary->right.type == TacType::INT)
+                    binary->right.storage = SymbolRef{aId};
+            }
+        }
+        requireInvalid(program, "E_IR_ARRAY_AS_SCALAR",
+                       "array used as ordinary operand");
+    }
+    {
+        TacProgram program = base;
+        TacFunction &f = functionNamed(program, "f");
+        const SymbolId aId = symbolNamed(program, "a").id;
+        for (TacInstruction &instruction :
+             f.blocks[0].instructions)
+        {
+            if (auto *assign =
+                    std::get_if<AssignInstruction>(&instruction))
+            {
+                if (std::holds_alternative<SymbolRef>(
+                        assign->target.storage))
+                {
+                    assign->target.storage = SymbolRef{aId};
+                    break;
+                }
+            }
+        }
+        requireInvalid(program, "E_IR_ARRAY_AS_SCALAR",
+                       "array used as ordinary target");
+    }
+}
+
+void testArrayInstructionNegatives()
+{
+    TacProgram base = generateProgram(
+        "void f(int i) {\n"
+        "  int a[2];\n"
+        "  a[i] = 1;\n"
+        "  int x = a[i];\n"
+        "}\n");
+    requireValid(base, "array instruction negative fixture");
+    TacFunction &baseFunction = functionNamed(base, "f");
+    const TacBlock &baseBlock = baseFunction.blocks[0];
+    const std::size_t zeroIndex =
+        instructionIndexIn<ArrayZeroInstruction>(baseBlock);
+    const std::size_t loadIndex =
+        instructionIndexIn<ArrayLoadInstruction>(baseBlock);
+    const std::size_t storeIndex =
+        instructionIndexIn<ArrayStoreInstruction>(baseBlock);
+    const SymbolId aId = symbolNamed(base, "a").id;
+    const SymbolId xId = symbolNamed(base, "x").id;
+
+    {
+        TacProgram program = base;
+        std::get<ArrayZeroInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, zeroIndex))
+            .array = 9999U;
+        requireInvalid(program, "E_IR_UNKNOWN_SYMBOL",
+                       "ARRAY_ZERO unknown symbol");
+    }
+    {
+        TacProgram program = base;
+        std::get<ArrayZeroInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, zeroIndex))
+            .array = xId;
+        requireInvalid(program, "E_IR_INVALID_ARRAY_ZERO",
+                       "ARRAY_ZERO scalar local");
+    }
+    {
+        TacProgram program = generateProgram(
+            "void f() { int a[1]; }\n"
+            "void g() { int b[1]; }\n");
+        const SymbolId bId = symbolNamed(program, "b").id;
+        TacFunction &f = functionNamed(program, "f");
+        const std::size_t zero =
+            instructionIndexIn<ArrayZeroInstruction>(f.blocks[0]);
+        std::get<ArrayZeroInstruction>(
+            instructionAt(f, 0, zero)).array = bId;
+        requireInvalid(program, "E_IR_INVALID_ARRAY_ZERO",
+                       "ARRAY_ZERO other function local");
+    }
+    {
+        TacProgram program = generateProgram(
+            "int g[2];\nvoid f() { int a[2]; }\n");
+        const SymbolId gId = symbolNamed(program, "g").id;
+        TacFunction &f = functionNamed(program, "f");
+        const std::size_t zero =
+            instructionIndexIn<ArrayZeroInstruction>(f.blocks[0]);
+        std::get<ArrayZeroInstruction>(
+            instructionAt(f, 0, zero)).array = gId;
+        requireInvalid(program, "E_IR_INVALID_ARRAY_ZERO",
+                       "ARRAY_ZERO global array");
+    }
+    {
+        TacProgram program = base;
+        std::get<ArrayLoadInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, loadIndex))
+            .array = 9999U;
+        requireInvalid(program, "E_IR_ARRAY_SYMBOL_KIND",
+                       "ARRAY_LOAD unknown array");
+    }
+    {
+        TacProgram program = base;
+        std::get<ArrayLoadInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, loadIndex))
+            .index = TacOperand{
+                TacType::FLOAT, TacConstant{FloatConstant{0}}};
+        requireInvalid(program, "E_IR_ARRAY_INDEX_TYPE",
+                       "ARRAY_LOAD float index");
+    }
+    {
+        TacProgram program = base;
+        std::get<ArrayLoadInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, loadIndex))
+            .resultType = TacType::FLOAT;
+        requireInvalid(program, "E_IR_INVALID_ARRAY_LOAD",
+                       "ARRAY_LOAD wrong result type");
+    }
+    {
+        TacProgram program = base;
+        TacFunction &f = functionNamed(program, "f");
+        const auto &load = std::get<ArrayLoadInstruction>(
+            f.blocks[0].instructions[loadIndex]);
+        f.blocks[0].instructions.insert(
+            f.blocks[0].instructions.begin() +
+                static_cast<std::ptrdiff_t>(loadIndex + 1),
+            AssignInstruction{
+                TacTarget{TacType::INT, TempRef{load.result}},
+                TacOperand{TacType::INT, TacConstant{IntConstant{0}}},
+                {}});
+        requireInvalid(program, "E_IR_ARRAY_LOAD_RESULT_DUPLICATE",
+                       "ARRAY_LOAD duplicate result definition");
+    }
+    {
+        TacProgram program = base;
+        std::get<ArrayLoadInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, loadIndex))
+            .result = 99U;
+        requireInvalid(program, "E_IR_TEMP_OUT_OF_RANGE",
+                       "ARRAY_LOAD result out of range");
+    }
+    {
+        TacProgram program = base;
+        std::get<ArrayStoreInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, storeIndex))
+            .index = TacOperand{
+                TacType::CHAR, TacConstant{CharConstant{1}}};
+        requireInvalid(program, "E_IR_INVALID_ARRAY_STORE",
+                       "ARRAY_STORE char index");
+    }
+    {
+        TacProgram program = base;
+        std::get<ArrayStoreInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, storeIndex))
+            .value = TacOperand{
+                TacType::FLOAT, TacConstant{FloatConstant{0}}};
+        requireInvalid(program, "E_IR_ARRAY_ELEMENT_TYPE",
+                       "ARRAY_STORE wrong value type");
+    }
+    {
+        TacProgram program = base;
+        std::get<ArrayStoreInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, storeIndex))
+            .value = TacOperand{TacType::INT, SymbolRef{aId}};
+        requireInvalid(program, "E_IR_ARRAY_AS_SCALAR",
+                       "ARRAY_STORE array as value");
+    }
+    {
+        TacProgram program = base;
+        const TempId laterResult = std::get<ArrayLoadInstruction>(
+            functionNamed(program, "f").blocks[0].instructions[loadIndex])
+                                      .result;
+        std::get<ArrayStoreInstruction>(
+            instructionAt(functionNamed(program, "f"), 0, storeIndex))
+            .index = TacOperand{TacType::INT, TempRef{laterResult}};
+        requireInvalid(
+            program, "E_IR_TEMP_USED_BEFORE_DEFINITION",
+            "ARRAY_STORE index Temp used before definition");
+    }
+}
+
+void testArrayMemoryBudgets()
+{
+    TacProgram globalExact;
+    for (std::uint32_t i = 0; i < 16U; ++i)
+    {
+        const SymbolId id = static_cast<SymbolId>(i + 1U);
+        globalExact.symbols.push_back(TacSymbolInfo{
+            id, "g" + std::to_string(i),
+            SymbolKind::GLOBAL_VARIABLE, TacType::INT,
+            std::nullopt, {}, false, 65536U});
+        globalExact.globals.push_back(
+            TacGlobal{id, ArrayZeroInitializer{}});
+    }
+    requireValid(globalExact, "exact 8 MiB global arrays");
+
+    TacProgram globalOver = globalExact;
+    globalOver.symbols.push_back(TacSymbolInfo{
+        17, "overflow", SymbolKind::GLOBAL_VARIABLE,
+        TacType::CHAR, std::nullopt, {}, false, 1U});
+    globalOver.globals.push_back(
+        TacGlobal{17, ArrayZeroInitializer{}});
+    requireInvalid(globalOver, "E_IR_ARRAY_MEMORY_LIMIT",
+                   "global array budget overflow");
+
+    requireValid(makeLocalBudgetProgram(false),
+                 "exact 1 MiB local arrays");
+    requireInvalid(makeLocalBudgetProgram(true),
+                   "E_IR_ARRAY_MEMORY_LIMIT",
+                   "local array budget overflow");
+    requireValid(makeLocalBudgetProgram(false, true),
+                 "independent function array budgets");
+
+    TacProgram charExact;
+    TacFunction function;
+    charExact.symbols.push_back(TacSymbolInfo{
+        1, "f", SymbolKind::FUNCTION, TacType::VOID,
+        std::nullopt, {}, true});
+    for (std::uint32_t i = 0; i < 16U; ++i)
+    {
+        const SymbolId id = static_cast<SymbolId>(i + 2U);
+        charExact.symbols.push_back(TacSymbolInfo{
+            id, "c" + std::to_string(i),
+            SymbolKind::LOCAL_VARIABLE, TacType::CHAR,
+            SymbolId{1}, {}, false, 65536U});
+        function.locals.push_back(TacLocal{
+            id, TacType::CHAR, "c" + std::to_string(i)});
+    }
+    function.symbol = 1;
+    function.sourceName = "f";
+    function.returnType = TacType::VOID;
+    function.entryBlock = 0;
+    function.tempCount = 0;
+    function.blocks.push_back(TacBlock{
+        0, {ReturnInstruction{std::nullopt, {}}}});
+    charExact.functions.push_back(std::move(function));
+    requireValid(charExact, "exact 1 MiB char local arrays");
+}
+
+void testArrayInitializationBranches()
+{
+    requireInvalid(
+        makeBranchArrayProgram(false, true, false),
+        "E_IR_ARRAY_NOT_INITIALIZED",
+        "one branch initializes array");
+    requireValid(
+        makeBranchArrayProgram(false, true, true),
+        "both branches initialize array");
+    requireValid(
+        makeBranchArrayProgram(true, false, false),
+        "entry initializes array before branch");
+    requireInvalid(
+        makeBranchArrayProgram(false, false, false, true, true),
+        "E_IR_ARRAY_NOT_INITIALIZED",
+        "initializing different array must not satisfy use");
+
+    TacProgram storeBeforeZero =
+        makeBranchArrayProgram(false, false, false);
+    TacFunction &function =
+        functionNamed(storeBeforeZero, "f");
+    function.tempCount = 0;
+    function.blocks[3].instructions[0] =
+        ArrayStoreInstruction{
+            4,
+            TacOperand{
+                TacType::INT,
+                TacConstant{IntConstant{0}}},
+            TacOperand{
+                TacType::FLOAT,
+                TacConstant{FloatConstant{0}}},
+            {}};
+    requireInvalid(
+        storeBeforeZero, "E_IR_ARRAY_NOT_INITIALIZED",
+        "store before ARRAY_ZERO");
+}
+
+void testArrayInitializationLoops()
+{
+    requireValid(
+        makeLoopArrayProgram(false, true, false, false),
+        "loop body zero before use");
+    requireInvalid(
+        makeLoopArrayProgram(false, true, true, false),
+        "E_IR_ARRAY_NOT_INITIALIZED",
+        "loop body load before zero");
+    requireInvalid(
+        makeLoopArrayProgram(false, true, false, true),
+        "E_IR_ARRAY_NOT_INITIALIZED",
+        "loop header use before first body zero");
+    requireValid(
+        makeLoopArrayProgram(true, false, false, true),
+        "preheader zero initializes loop header use");
+}
+
+void testArrayUnreachableInitialization()
+{
+    TacProgram valid = generateProgram(
+        "void f() { int a[1]; }\n");
+    TacFunction &function = functionNamed(valid, "f");
+    const SymbolId aId = symbolNamed(valid, "a").id;
+    bool removedZero = false;
+    for (auto it = function.blocks[0].instructions.begin();
+         it != function.blocks[0].instructions.end(); ++it)
+    {
+        if (std::holds_alternative<ArrayZeroInstruction>(*it))
+        {
+            function.blocks[0].instructions.erase(it);
+            removedZero = true;
+            break;
+        }
+    }
+    check(removedZero &&
+              function.blocks[0].instructions.size() == 1 &&
+              std::holds_alternative<ReturnInstruction>(
+                  function.blocks[0].instructions[0]),
+          "unreachable fixture must have an unzeroed reachable entry");
+    function.tempCount = 1;
+    TacBlock unreachable;
+    unreachable.id = 1;
+    unreachable.instructions.push_back(ArrayLoadInstruction{
+        0, TacType::INT, aId,
+        TacOperand{TacType::INT, TacConstant{IntConstant{0}}}, {}});
+    unreachable.instructions.push_back(ReturnInstruction{std::nullopt, {}});
+    function.blocks.push_back(std::move(unreachable));
+    requireValid(valid, "unreachable array load exempt from must-analysis");
+
+    TacProgram invalidUnreachable = valid;
+    TacFunction &invalidFunction =
+        functionNamed(invalidUnreachable, "f");
+    std::get<ArrayLoadInstruction>(
+        invalidFunction.blocks[1].instructions[0])
+        .index = TacOperand{
+            TacType::FLOAT, TacConstant{FloatConstant{0}}};
+    requireInvalid(
+        invalidUnreachable, "E_IR_ARRAY_INDEX_TYPE",
+        "unreachable array instruction still checks schema");
+
+    TacProgram unreachableOnlyZero;
+    unreachableOnlyZero.symbols.push_back(TacSymbolInfo{
+        1, "f", SymbolKind::FUNCTION, TacType::VOID,
+        std::nullopt, {}, true});
+    unreachableOnlyZero.symbols.push_back(TacSymbolInfo{
+        2, "a", SymbolKind::LOCAL_VARIABLE, TacType::INT,
+        SymbolId{1}, {}, false, 2U});
+    TacFunction loop;
+    loop.symbol = 1;
+    loop.sourceName = "f";
+    loop.returnType = TacType::VOID;
+    loop.locals.push_back(TacLocal{2, TacType::INT, "a"});
+    loop.entryBlock = 0;
+    loop.tempCount = 1;
+    loop.blocks.push_back(TacBlock{
+        0, {JumpInstruction{2, {}}}});
+    loop.blocks.push_back(TacBlock{
+        1, {ArrayZeroInstruction{2, {}}, JumpInstruction{2, {}}}});
+    loop.blocks.push_back(TacBlock{
+        2,
+        {ArrayLoadInstruction{
+             0, TacType::INT, 2,
+             TacOperand{TacType::INT, TacConstant{IntConstant{0}}}, {}},
+         ReturnInstruction{std::nullopt, {}}}});
+    unreachableOnlyZero.functions.push_back(std::move(loop));
+    requireInvalid(unreachableOnlyZero, "E_IR_ARRAY_NOT_INITIALIZED",
+                   "unreachable zero must not satisfy reachable path");
+}
+
 } // namespace
 
 int main()
@@ -1321,7 +2005,20 @@ int main()
         {"unreachable CALL snapshot ordering",
          testUnreachableCallSnapshotOrdering},
         {"cross-function Temp range",
-         testCrossFunctionTempRange}
+         testCrossFunctionTempRange},
+        {"generated array programs are valid",
+         testGeneratedArrayProgramsAreValid},
+        {"array symbol and declaration negatives",
+         testArraySymbolAndDeclarationNegatives},
+        {"array instruction negatives",
+         testArrayInstructionNegatives},
+        {"array memory budgets", testArrayMemoryBudgets},
+        {"array initialization branches",
+         testArrayInitializationBranches},
+        {"array initialization loops",
+         testArrayInitializationLoops},
+        {"array unreachable initialization",
+         testArrayUnreachableInitialization}
     };
 
     int passed = 0;
