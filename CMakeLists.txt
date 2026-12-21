@@ -39,6 +39,22 @@ set(LANG_HEADERS
 add_executable(lang ${LANG_SOURCES} ${LANG_HEADERS})
 target_include_directories(lang PRIVATE include)
 
+set(CFRONT_LEXER_SOURCES
+    src/cfront/diagnostic.cpp
+    src/cfront/lexer.cpp
+    src/cfront/token.cpp
+)
+
+set(CFRONT_LEXER_HEADERS
+    include/cfront/diagnostic.hpp
+    include/cfront/lexer.hpp
+    include/cfront/source_location.hpp
+    include/cfront/token.hpp
+)
+
+add_library(cfront_lexer STATIC ${CFRONT_LEXER_SOURCES} ${CFRONT_LEXER_HEADERS})
+target_include_directories(cfront_lexer PUBLIC include)
+
 set_target_properties(lang PROPERTIES
     OUTPUT_NAME "lang"
     DEBUG_POSTFIX "_d"
@@ -94,6 +110,14 @@ if(BUILD_TESTING)
     )
     add_test(NAME test_value_state COMMAND $<TARGET_FILE:value_state_tests>)
     set_tests_properties(test_value_state PROPERTIES TIMEOUT 30)
+
+    # Kept as an independent target while the existing CI still freezes CTest
+    # registration at its eight legacy DSL tests.
+    add_executable(cfront_lexer_tests tests/cfront_lexer_tests.cpp)
+    target_link_libraries(cfront_lexer_tests PRIVATE cfront_lexer)
+    set_target_properties(cfront_lexer_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
 
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
