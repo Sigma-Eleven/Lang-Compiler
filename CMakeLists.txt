@@ -313,6 +313,15 @@ if(BUILD_TESTING)
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             USES_TERMINAL
         )
+        add_custom_target(cfront_v1_core_tests
+            COMMAND
+                ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cfront_v1_core_tests.py
+                --exe $<TARGET_FILE:cfront>
+            DEPENDS cfront
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            USES_TERMINAL
+        )
     else()
         message(WARNING "Python 3 was not found; system tests are disabled")
     endif()

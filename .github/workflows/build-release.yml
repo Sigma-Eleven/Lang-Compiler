@@ -109,6 +109,22 @@ jobs:
       run: |
         python -B tests/run_tests.py --exe "${{ github.workspace }}/build/bin/lang"
 
+    - name: Run cfront end-to-end tests (Windows)
+      if: matrix.os == 'windows-2022'
+      env:
+        PYTHONDONTWRITEBYTECODE: "1"
+      run: |
+        python -B tests/cfront_cli_tests.py --exe "${{ github.workspace }}/build/bin/Release/cfront.exe"
+        python -B tests/cfront_v1_core_tests.py --exe "${{ github.workspace }}/build/bin/Release/cfront.exe"
+
+    - name: Run cfront end-to-end tests (Unix)
+      if: matrix.os != 'windows-2022'
+      env:
+        PYTHONDONTWRITEBYTECODE: "1"
+      run: |
+        python -B tests/cfront_cli_tests.py --exe "${{ github.workspace }}/build/bin/cfront"
+        python -B tests/cfront_v1_core_tests.py --exe "${{ github.workspace }}/build/bin/cfront"
+
     - name: Upload Unix artifacts
       if: matrix.os != 'windows-2022'
       uses: actions/upload-artifact@v4
