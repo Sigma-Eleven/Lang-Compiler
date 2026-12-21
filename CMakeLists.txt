@@ -72,6 +72,29 @@ add_library(cfront_ast_parser STATIC
 target_include_directories(cfront_ast_parser PUBLIC include)
 target_link_libraries(cfront_ast_parser PUBLIC cfront_lexer)
 
+set(CFRONT_SEMANTIC_SOURCES
+    src/cfront/semantic_types.cpp
+    src/cfront/symbol_table.cpp
+    src/cfront/semantic_model.cpp
+    src/cfront/semantic_analyzer.cpp
+    src/cfront/semantic_expression.cpp
+)
+
+set(CFRONT_SEMANTIC_HEADERS
+    include/cfront/semantic_types.hpp
+    include/cfront/symbol_table.hpp
+    include/cfront/semantic_model.hpp
+    include/cfront/semantic_analyzer.hpp
+)
+
+add_library(cfront_semantic STATIC
+    ${CFRONT_SEMANTIC_SOURCES}
+    ${CFRONT_SEMANTIC_HEADERS}
+    src/cfront/semantic_analyzer_internal.hpp
+)
+target_include_directories(cfront_semantic PUBLIC include)
+target_link_libraries(cfront_semantic PUBLIC cfront_ast_parser)
+
 set_target_properties(lang PROPERTIES
     OUTPUT_NAME "lang"
     DEBUG_POSTFIX "_d"
@@ -139,6 +162,12 @@ if(BUILD_TESTING)
     add_executable(cfront_parser_tests tests/cfront_parser_tests.cpp)
     target_link_libraries(cfront_parser_tests PRIVATE cfront_ast_parser)
     set_target_properties(cfront_parser_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    add_executable(cfront_semantic_tests tests/cfront_semantic_tests.cpp)
+    target_link_libraries(cfront_semantic_tests PRIVATE cfront_semantic)
+    set_target_properties(cfront_semantic_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
 
