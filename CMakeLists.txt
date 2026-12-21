@@ -104,12 +104,40 @@ target_link_libraries(cfront_tac_types PUBLIC cfront_semantic)
 
 add_library(cfront_tac_generator STATIC
     src/cfront/tac_generator.cpp
+    src/cfront/tac_generator_body.cpp
+    src/cfront/tac_generator_expression.cpp
     src/cfront/tac_generator_function.cpp
     src/cfront/tac_generator_internal.hpp
     include/cfront/tac_generator.hpp
 )
 target_include_directories(cfront_tac_generator PUBLIC include)
 target_link_libraries(cfront_tac_generator PUBLIC cfront_tac_types)
+
+add_library(cfront_ir_verifier STATIC
+    src/cfront/ir_verifier.cpp
+    include/cfront/ir_verifier.hpp
+)
+target_include_directories(cfront_ir_verifier PUBLIC include)
+target_link_libraries(cfront_ir_verifier PUBLIC cfront_tac_types)
+
+add_library(cfront_tac_printer STATIC
+    src/cfront/tac_printer.cpp
+    include/cfront/tac_printer.hpp
+)
+target_include_directories(cfront_tac_printer PUBLIC include)
+target_link_libraries(cfront_tac_printer PUBLIC cfront_ir_verifier)
+
+add_executable(cfront src/cfront/cfront_main.cpp)
+target_include_directories(cfront PRIVATE include)
+target_link_libraries(cfront PRIVATE
+    cfront_tac_printer
+    cfront_ir_verifier
+    cfront_tac_generator
+    cfront_tac_types
+    cfront_semantic
+    cfront_ast_parser
+    cfront_lexer
+)
 
 set_target_properties(lang PROPERTIES
     OUTPUT_NAME "lang"
@@ -121,7 +149,7 @@ target_compile_definitions(lang PRIVATE
     $<$<CONFIG:Release>:NDEBUG>
 )
 
-install(TARGETS lang
+install(TARGETS lang cfront
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
@@ -200,6 +228,48 @@ if(BUILD_TESTING)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
 
+    add_executable(cfront_tac_expression_tests tests/cfront_tac_expression_tests.cpp)
+    target_include_directories(cfront_tac_expression_tests PRIVATE src/cfront)
+    target_link_libraries(cfront_tac_expression_tests PRIVATE cfront_tac_generator)
+    set_target_properties(cfront_tac_expression_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    add_executable(cfront_tac_body_tests tests/cfront_tac_body_tests.cpp)
+    target_include_directories(cfront_tac_body_tests PRIVATE src/cfront)
+    target_link_libraries(cfront_tac_body_tests PRIVATE cfront_tac_generator)
+    set_target_properties(cfront_tac_body_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    add_executable(cfront_tac_loop_tests tests/cfront_tac_loop_tests.cpp)
+    target_include_directories(cfront_tac_loop_tests PRIVATE src/cfront)
+    target_link_libraries(cfront_tac_loop_tests PRIVATE cfront_tac_generator)
+    set_target_properties(cfront_tac_loop_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    add_executable(cfront_ir_verifier_tests tests/cfront_ir_verifier_tests.cpp)
+    target_include_directories(cfront_ir_verifier_tests PRIVATE src/cfront)
+    target_link_libraries(cfront_ir_verifier_tests PRIVATE
+        cfront_ir_verifier
+        cfront_tac_generator
+    )
+    set_target_properties(cfront_ir_verifier_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    add_executable(cfront_tac_printer_tests tests/cfront_tac_printer_tests.cpp)
+    target_include_directories(cfront_tac_printer_tests PRIVATE src/cfront)
+    target_link_libraries(cfront_tac_printer_tests PRIVATE
+        cfront_tac_printer
+        cfront_ir_verifier
+        cfront_tac_generator
+    )
+    set_target_properties(cfront_tac_printer_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         foreach(test_suite lexer parser ir cli interpreter)
@@ -233,6 +303,15 @@ if(BUILD_TESTING)
         set_tests_properties(test_differential test_integer_boundary PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             TIMEOUT 180
+        )
+        add_custom_target(cfront_cli_tests
+            COMMAND
+                ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cfront_cli_tests.py
+                --exe $<TARGET_FILE:cfront>
+            DEPENDS cfront
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            USES_TERMINAL
         )
     else()
         message(WARNING "Python 3 was not found; system tests are disabled")

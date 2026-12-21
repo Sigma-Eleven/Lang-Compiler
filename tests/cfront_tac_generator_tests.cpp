@@ -421,7 +421,7 @@ void testPrototypesAndStableOrdering()
           "f() must have an empty parameter list");
 }
 
-void testFunctionDraftMetadataAndPhaseGuard()
+void testFunctionDraftMetadataAndBodyGeneration()
 {
     Fixture fixture = analyzeSource(
         "int proto(int value);\n"
@@ -522,24 +522,17 @@ void testFunctionDraftMetadataAndPhaseGuard()
     }
 
     TacGenerationResult result = context.finish();
-    requireFailureWithoutProgram(
-        result, "E_TAC_BODY_LOWERING_UNAVAILABLE",
-        "5B function definition guard");
-    check(result.diagnostics().size() == 1 &&
-              result.diagnostics()[0].severity ==
-                  DiagnosticSeverity::Error &&
-              result.diagnostics()[0].span.start.byteOffset ==
-                  definition.span.start.byteOffset &&
-              result.diagnostics()[0].span.end.byteOffset ==
-                  definition.span.end.byteOffset,
-          "phase guard diagnostic does not reference the function definition");
+    check(result.succeeded() && result.program() != nullptr &&
+              result.program()->functions.size() == 1 &&
+              !result.program()->functions[0].blocks.empty(),
+          "function body generation failed after metadata validation");
 
     TacGenerator generator;
     TacGenerationResult generated = generator.generate(
         *fixture.parsed.translationUnit, *fixture.semantic.model);
-    requireFailureWithoutProgram(
-        generated, "E_TAC_BODY_LOWERING_UNAVAILABLE",
-        "public generator phase guard");
+    check(generated.succeeded() && generated.program() != nullptr &&
+              generated.program()->functions.size() == 1,
+          "public generator function body generation failed");
 }
 
 void testMultipleDefinitionsFailAtomically()
@@ -547,21 +540,30 @@ void testMultipleDefinitionsFailAtomically()
     Fixture fixture = analyzeSource(
         "int first() { return 1; }\n"
         "int second(int x) { return x; }\n");
+    FunctionDefinition &second =
+        functionAt(*fixture.parsed.translationUnit, 1);
+    auto *returned = dynamic_cast<ReturnStatement *>(
+        second.body->statements.at(0).get());
+    check(returned != nullptr && returned->value,
+          "atomic failure fixture is not a return");
+    returned->value = std::make_unique<IntegerLiteralExpression>(
+        IntegerLiteralValue{7}, span(9000, 100, 1));
+
     TacGenerator generator;
     TacGenerationResult result = generator.generate(
         *fixture.parsed.translationUnit, *fixture.semantic.model);
     requireFailureWithoutProgram(
-        result, "E_TAC_BODY_LOWERING_UNAVAILABLE",
+        result, "E_TAC_MISSING_EXPRESSION_INFO",
         "multiple function definitions");
 
-    std::size_t guardCount = 0;
+    std::size_t failureCount = 0;
     for (const Diagnostic &diagnostic : result.diagnostics())
     {
-        if (diagnostic.code == "E_TAC_BODY_LOWERING_UNAVAILABLE")
-            ++guardCount;
+        if (diagnostic.code == "E_TAC_MISSING_EXPRESSION_INFO")
+            ++failureCount;
     }
-    check(guardCount == 2,
-          "each function definition must produce a phase guard diagnostic");
+    check(failureCount == 1,
+          "later function failure must stop after its first diagnostic");
 }
 
 void testFunctionBuilderAndIndependentIds()
@@ -832,6 +834,15 @@ void testMismatchedAstAndModel()
 void testConsumedFailureRetainsDiagnostics()
 {
     Fixture fixture = analyzeSource("int f() { return 0; }\n");
+    FunctionDefinition &definition =
+        functionAt(*fixture.parsed.translationUnit, 0);
+    auto *returned = dynamic_cast<ReturnStatement *>(
+        definition.body->statements.at(0).get());
+    check(returned != nullptr && returned->value,
+          "failure diagnostic fixture is not a return");
+    returned->value = std::make_unique<IntegerLiteralExpression>(
+        IntegerLiteralValue{1}, span(9000, 100, 1));
+
     TacGenerator generator;
     TacGenerationResult result = generator.generate(
         *fixture.parsed.translationUnit, *fixture.semantic.model);
@@ -839,7 +850,8 @@ void testConsumedFailureRetainsDiagnostics()
               result.takeProgram() == nullptr,
           "failure unexpectedly carried a program");
     check(result.takeProgram() == nullptr &&
-              hasDiagnostic(result, "E_TAC_BODY_LOWERING_UNAVAILABLE") &&
+              hasDiagnostic(
+                  result, "E_TAC_MISSING_EXPRESSION_INFO") &&
               !result.succeeded(),
           "failed result changed state after takeProgram");
 }
@@ -1296,6 +1308,15 @@ void testGenerationContextFinishesOnlyOnce()
     {
         Fixture fixture = analyzeSource(
             "int f() { return 0; }\n");
+        FunctionDefinition &definition =
+            functionAt(*fixture.parsed.translationUnit, 0);
+        auto *returned = dynamic_cast<ReturnStatement *>(
+            definition.body->statements.at(0).get());
+        check(returned != nullptr && returned->value,
+              "repeated finish fixture is not a return");
+        returned->value = std::make_unique<IntegerLiteralExpression>(
+            IntegerLiteralValue{1}, span(9000, 100, 1));
+
         const SourceSpan unitSpan =
             fixture.parsed.translationUnit->span;
         detail::GenerationContext context(
@@ -1305,7 +1326,7 @@ void testGenerationContextFinishesOnlyOnce()
             first.diagnostics().size();
         check(firstDiagnosticCount == 1 &&
                   hasDiagnostic(
-                      first, "E_TAC_BODY_LOWERING_UNAVAILABLE"),
+                      first, "E_TAC_MISSING_EXPRESSION_INFO"),
               "first failed finish diagnostics mismatch");
 
         TacGenerationResult second = context.finish();
@@ -1320,12 +1341,12 @@ void testGenerationContextFinishesOnlyOnce()
                   diagnostic->span.end.byteOffset ==
                       unitSpan.end.byteOffset &&
                   hasDiagnostic(
-                      second, "E_TAC_BODY_LOWERING_UNAVAILABLE"),
+                      second, "E_TAC_MISSING_EXPRESSION_INFO"),
               "repeated failed finish lost diagnostics or changed outcome");
         check(!first.succeeded() && first.program() == nullptr &&
                   first.diagnostics().size() == firstDiagnosticCount &&
                   hasDiagnostic(
-                      first, "E_TAC_BODY_LOWERING_UNAVAILABLE"),
+                  first, "E_TAC_MISSING_EXPRESSION_INFO"),
               "repeated finish corrupted the first failed result");
     }
 }
@@ -1346,8 +1367,8 @@ int main()
          testGlobalMetadataAndInitializers},
         {"prototypes and stable ordering",
          testPrototypesAndStableOrdering},
-        {"function draft metadata and phase guard",
-         testFunctionDraftMetadataAndPhaseGuard},
+        {"function draft metadata and body generation",
+         testFunctionDraftMetadataAndBodyGeneration},
         {"multiple definitions fail atomically",
          testMultipleDefinitionsFailAtomically},
         {"function builder and independent IDs",

@@ -96,6 +96,19 @@ public:
         BlockId block, TacInstruction terminator);
     FunctionBuildStatus finalize(TacFunction &function);
 
+    std::size_t instructionCount(BlockId block) const noexcept
+    {
+        const std::size_t index = findBlock(block);
+        return index < blocks_.size()
+                   ? blocks_[index].block.instructions.size()
+                   : 0;
+    }
+
+    TempCount allocatedTempCount() const noexcept
+    {
+        return tempIds_.count();
+    }
+
 private:
     struct BlockState
     {
@@ -115,6 +128,21 @@ private:
     bool finalized_ = false;
 };
 
+class ExpressionLowerer;
+class FunctionBodyLowerer;
+
+struct LoopLoweringContext
+{
+    std::optional<BlockId> breakTarget;
+    std::optional<BlockId> continueTarget;
+};
+
+struct LoweredExpression
+{
+    bool succeeded = false;
+    std::optional<TacOperand> value;
+};
+
 class GenerationContext
 {
 public:
@@ -128,6 +156,9 @@ public:
     TacGenerationResult finish();
 
 private:
+    friend class ExpressionLowerer;
+    friend class FunctionBodyLowerer;
+
     void report(const char *code, std::string message,
                 const SourceSpan &span);
     bool hasErrors() const noexcept;
@@ -135,6 +166,7 @@ private:
     void buildGlobals();
     void buildFunctions();
     void validateOwnedSymbols();
+    bool buildFunctionBodies();
     void collectLocalDeclarations(
         const Statement &statement, SymbolId functionId,
         const std::unordered_set<SymbolId> &parameterIds,
@@ -163,6 +195,110 @@ private:
     DiagnosticList completedDiagnostics_;
     bool metadataBuilt_ = false;
     bool finished_ = false;
+};
+
+class ExpressionLowerer
+{
+public:
+    ExpressionLowerer(
+        GenerationContext &context, FunctionBuilder &builder,
+        BlockId currentBlock) noexcept;
+
+    LoweredExpression lower(const Expression &expression);
+    BlockId currentBlock() const noexcept;
+    bool failed() const noexcept;
+
+private:
+    LoweredExpression lowerRaw(
+        const Expression &expression, const ExpressionInfo &info);
+    LoweredExpression lowerLiteral(
+        const Expression &expression, const ExpressionInfo &info);
+    LoweredExpression lowerIdentifier(
+        const IdentifierExpression &identifier,
+        const ExpressionInfo &info);
+    LoweredExpression lowerUnary(
+        const UnaryExpression &unary, const ExpressionInfo &info);
+    LoweredExpression lowerBinary(
+        const BinaryExpression &binary, const ExpressionInfo &info);
+    LoweredExpression lowerAssignment(
+        const AssignmentExpression &assignment,
+        const ExpressionInfo &info);
+    LoweredExpression lowerCast(
+        const CastExpression &cast, const ExpressionInfo &info);
+    LoweredExpression lowerCall(
+        const CallExpression &call, const ExpressionInfo &info);
+    LoweredExpression lowerLogical(
+        const BinaryExpression &binary, const ExpressionInfo &info);
+
+    bool applyImplicitConversion(
+        const Expression &expression, const ExpressionInfo &info,
+        const TacOperand &operand, TacOperand &converted);
+    bool snapshotSymbol(
+        const TacOperand &operand, const SourceSpan &span,
+        TacOperand &snapshot);
+    bool allocateTemp(
+        TempId &id, const SourceSpan &span);
+    bool appendInstruction(
+        TacInstruction instruction, const SourceSpan &span);
+    bool appendInstructionTo(
+        BlockId block, TacInstruction instruction, const SourceSpan &span);
+    bool terminateBlock(
+        BlockId block, TacInstruction terminator, const SourceSpan &span);
+    bool createBlock(BlockId &block, const SourceSpan &span);
+    LoweredExpression fail() noexcept;
+
+    GenerationContext &context_;
+    FunctionBuilder &builder_;
+    BlockId currentBlock_;
+    bool failed_ = false;
+};
+
+class FunctionBodyLowerer
+{
+public:
+    FunctionBodyLowerer(
+        GenerationContext &context, FunctionBuilder &builder,
+        BlockId entryBlock, const FunctionDefinition &definition,
+        TacType returnType) noexcept;
+
+    bool lower();
+
+private:
+    bool lowerStatement(const Statement &statement);
+    bool lowerBlock(const BlockStatement &block);
+    bool lowerLocalDeclaration(const VariableDeclaration &declaration);
+    bool lowerExpressionForEffect(const Expression &expression);
+    bool lowerExpressionStatement(const ExpressionStatement &statement);
+    bool lowerIf(const IfStatement &statement);
+    bool lowerWhile(const WhileStatement &statement);
+    bool lowerDoWhile(const DoWhileStatement &statement);
+    bool lowerFor(const ForStatement &statement);
+    bool lowerForInitializer(const ForInitializer &initializer);
+    bool lowerBreak(const BreakStatement &statement);
+    bool lowerContinue(const ContinueStatement &statement);
+    bool lowerLoopCondition(
+        const Expression &condition, BlockId trueBlock,
+        BlockId falseBlock);
+    bool lowerReturn(const ReturnStatement &statement);
+    bool readStatementFlow(
+        const Statement &statement, ControlFlowInfo &flow);
+
+    bool appendInstruction(
+        TacInstruction instruction, const SourceSpan &span);
+    bool appendInstructionTo(
+        BlockId block, TacInstruction instruction, const SourceSpan &span);
+    bool terminateBlock(
+        BlockId block, TacInstruction terminator, const SourceSpan &span);
+    bool createBlock(BlockId &block, const SourceSpan &span);
+    bool fail() noexcept;
+
+    GenerationContext &context_;
+    FunctionBuilder &builder_;
+    const FunctionDefinition &definition_;
+    TacType returnType_;
+    std::optional<BlockId> currentBlock_;
+    bool failed_ = false;
+    std::vector<LoopLoweringContext> loopStack_;
 };
 
 }

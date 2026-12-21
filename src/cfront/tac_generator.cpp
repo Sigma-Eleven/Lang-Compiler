@@ -1024,6 +1024,73 @@ void GenerationContext::validateOwnedSymbols()
     }
 }
 
+bool GenerationContext::buildFunctionBodies()
+{
+    std::size_t functionIndex = 0;
+    for (const DeclarationPtr &declarationPtr : unit_.declarations)
+    {
+        if (!declarationPtr)
+            continue;
+        const auto *definition =
+            dynamic_cast<const FunctionDefinition *>(declarationPtr.get());
+        if (definition == nullptr)
+            continue;
+
+        if (functionIndex >= program_.functions.size())
+        {
+            report(
+                "E_TAC_INVALID_FUNCTION_STRUCTURE",
+                "function definition has no matching TAC metadata",
+                definition->span);
+            return false;
+        }
+
+        TacFunction metadata =
+            std::move(program_.functions[functionIndex]);
+        const TacType returnType = metadata.returnType;
+        FunctionBuilder builder(std::move(metadata));
+        BlockId entryBlock = 0;
+        FunctionBuildStatus status = builder.createEntryBlock(entryBlock);
+        if (status != FunctionBuildStatus::OK)
+        {
+            const std::optional<Diagnostic> diagnostic =
+                functionBuildDiagnostic(status, definition->span);
+            if (diagnostic)
+                diagnostics_.push_back(*diagnostic);
+            return false;
+        }
+
+        FunctionBodyLowerer lowerer(
+            *this, builder, entryBlock, *definition, returnType);
+        if (!lowerer.lower())
+            return false;
+
+        TacFunction finalized;
+        status = builder.finalize(finalized);
+        if (status != FunctionBuildStatus::OK)
+        {
+            const std::optional<Diagnostic> diagnostic =
+                functionBuildDiagnostic(status, definition->span);
+            if (diagnostic)
+                diagnostics_.push_back(*diagnostic);
+            return false;
+        }
+
+        program_.functions[functionIndex] = std::move(finalized);
+        ++functionIndex;
+    }
+
+    if (functionIndex != program_.functions.size())
+    {
+        report(
+            "E_TAC_INVALID_FUNCTION_STRUCTURE",
+            "TAC function metadata has no matching definition",
+            unit_.span);
+        return false;
+    }
+    return true;
+}
+
 TacGenerationResult GenerationContext::finish()
 {
     if (finished_)
@@ -1038,14 +1105,9 @@ TacGenerationResult GenerationContext::finish()
 
     finished_ = true;
     buildMetadata();
+    if (!hasErrors())
+        (void)buildFunctionBodies();
     completedDiagnostics_ = diagnostics_;
-    for (const SourceSpan &span : functionDefinitionSpans_)
-    {
-        completedDiagnostics_.push_back(
-            Diagnostic{"E_TAC_BODY_LOWERING_UNAVAILABLE",
-                       "5B does not implement function body lowering",
-                       span, DiagnosticSeverity::Error});
-    }
 
     for (const Diagnostic &diagnostic : completedDiagnostics_)
     {
