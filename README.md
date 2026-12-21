@@ -1,21 +1,36 @@
 # Lang Compiler
 
-**Lightweight DSL Compiler and Interpreter**
+**Dual Compiler Project: Legacy DSL and CFront C Subset**
 
-Lang Compiler 是一个基于 C++17 实现的轻量级领域特定语言（DSL）编译器与解释器。项目实现了从源代码词法分析、语法分析、抽象语法树（AST）构建，到程序解释执行和三地址码（TAC）中间表示生成的语言处理流程，并提供 AST 可视化及多模式命令行接口，涵盖了编译器前端、中间表示生成与解释执行等核心环节。
+Lang Compiler 是一个基于 C++17 实现的编译器项目，当前包含两个相互独立的编译器：
+
+- `lang`：项目原有的轻量级领域特定语言（DSL）编译器与解释器，提供 AST 可视化、文本 TAC 生成和 JSON 解释执行。
+- `cfront`：在现有工程基础设施上新增的 C 语言子集编译器，提供独立的命令行入口和从词法分析到规范化 TAC 输出的完整流水线。`cfront` 不是完整 ISO C 编译器。
+
+两者使用各自的入口、编译流程和测试命令；`lang` 的原有行为继续保留，`cfront` 不依赖 `lang` 的解释执行路径。
 
 原始项目：<https://github.com/Sigma-Eleven/LuduScript>。Lang Compiler 在原项目已有的 Lexer、Parser、AST、Interpreter 和 JSON 输出基础上完成课程设计改造，并统一更名为 Lang。
 
 ## 功能概览
+
+### lang（旧 DSL）
 
 - 词法分析：关键字、标识符、整数、浮点数、字符串、注释、运算符和界符；记录行号并报告非法字符、未闭合字符串。
 - 语法分析：保留递归下降 Parser 和原有优先级；支持声明、赋值、表达式、`if/elif/else`、`for`、对象和流程语句。
 - AST：保留原有节点结构，新增文本树输出。
 - 中间代码：独立 `IrGenerator` 将 AST 编译为三地址码，支持算术、比较、逻辑、一元运算、初始化块、分支、循环、`break`、`continue`。
 - 解释执行：默认模式直接由 Interpreter 遍历 AST 并输出 JSON，不执行 TAC。
-- 测试：5 类 CTest 系统测试；当前 Python 脚本共 134 个用例，包含 TAC 结构校验、测试用 TAC 执行器和浮点循环边界验证。
 
-## 编译器总体架构
+### cfront（C 语言子集 v1.0 Core）
+
+- 编译流水线：Lexer → Parser → AST → Semantic Analyzer → Typed Semantic Model → TAC Generator → IR Verifier → TAC Printer。
+- 语言范围：支持标量类型、全局和局部变量、函数、表达式、类型转换、条件、循环及 `break`/`continue`/`return`。
+- 输出与验证：对生成的类型化 TAC 执行 IR 验证，再输出确定性的规范化 TAC 文本；不生成机器码，也不执行 TAC。
+- 测试：CTest 8 项；旧 DSL Python 测试 145 项；`cfront` CLI 测试 15 项；`cfront` v1.0 Core E2E 测试 7 项。
+
+## 双编译器总体架构
+
+### 旧 DSL `lang`
 
 ```text
 源代码 (.gen)
@@ -32,15 +47,32 @@ Lang Compiler 是一个基于 C++17 实现的轻量级领域特定语言（DSL�
      |                                   +--> Interpreter (默认)--> JSON
 ```
 
-活动 C++ 模块统一位于 `namespace lang`：
+### C 语言子集 `cfront`
+
+```text
+C 子集源代码 (.c)
+    |
+    v
+Lexer -> Parser -> AST -> Semantic Analyzer -> Typed Semantic Model
+                                                  |
+                                                  v
+                                      TAC Generator -> IR Verifier
+                                                           |
+                                                           v
+                                                   TAC Printer -> TAC 文本
+```
+
+旧 DSL 的活动 C++ 模块统一位于 `namespace lang`：
 
 - `include/lexer.h`、`src/lexer.cpp`：词法分析。
 - `include/parser.h`、`src/parser.cpp`、`src/parser_expr.cpp`：语法分析。
 - `include/ast.h`、`src/ast.cpp`、`include/ast_printer.h`、`src/ast_printer.cpp`：AST 与可视化。
 - `include/interpreter.h`、`src/interpreter.cpp`、`src/interpreter_stmt.cpp`：解释执行与 JSON 输出。
 - `include/ir_generator.h`、`src/ir_generator.cpp`：TAC 生成。
-- `src/main.cpp`：命令行解析与模式分派。
+- `src/main.cpp`：`lang` 命令行解析与模式分派。
 - `src/legacy/reference_compiler.cpp`：原 LuduScript 项目的遗留参考实现，不参与构建。
+
+`cfront` 的模块位于 `include/cfront/` 和 `src/cfront/`，覆盖 Lexer、Parser、AST、Semantic Analyzer、TAC 数据类型、Generator、IR Verifier 和 TAC Printer；独立入口为 `src/cfront/cfront_main.cpp`。
 
 ## 词法分析原理
 
@@ -153,7 +185,7 @@ result = LOOP_TEST start end step index
 result = LOOP_VALUE start end step index
 ```
 
-`LOOP_TEST` 和 `LOOP_VALUE` 是 Lang 自定义的高层 IR 扩展，不是标准 TAC 指令，也不是目标机器指令。当前项目只生成文本 TAC，不生成汇编或机器码。
+`LOOP_TEST` 和 `LOOP_VALUE` 是旧 DSL `lang` 自定义的高层 IR 扩展，不是标准 TAC 指令，也不是目标机器指令。`lang` 和 `cfront` 都只生成文本中间表示，不生成汇编或机器码。
 
 详细规则见 [docs/ir.md](docs/ir.md)。
 
@@ -184,11 +216,14 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release --parallel 4
 ```
 
-生成的可执行文件位于：
+Windows Release 构建同时生成旧 DSL 入口和新 C 子集入口：
 
 ```text
 build\bin\Release\lang.exe
+build\bin\Release\cfront.exe
 ```
+
+其他生成器以实际 CMake 配置为准：运行时输出根目录由 `CMAKE_RUNTIME_OUTPUT_DIRECTORY` 设置为构建目录下的 `bin`；Visual Studio 等多配置生成器会在其中追加配置名，单配置生成器通常直接输出到 `bin`。
 
 如果在 Linux/macOS 或使用单配置生成器：
 
@@ -196,9 +231,59 @@ build\bin\Release\lang.exe
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 4
 ./build/bin/lang --help
+./build/bin/cfront --help
 ```
 
-## 命令行模式
+## cfront：C 语言子集编译器
+
+`cfront` 是独立的 C 语言子集编译器。它读取 UTF-8 源文件，依次执行 Lexer、Parser、AST 构建、Semantic Analyzer、类型化 Semantic Model、TAC Generator、IR Verifier 和 TAC Printer，最终输出结构化三地址码（TAC）文本。输出不是目标机器码，当前 CLI 也不执行 TAC。
+
+### 使用方式
+
+在仓库根目录、完成上面的 Release 构建后，可以直接运行：
+
+```powershell
+.\build\bin\Release\cfront.exe --help
+.\build\bin\Release\cfront.exe input.c
+.\build\bin\Release\cfront.exe input.c -o output.tac
+```
+
+- 不带 `-o` 时，成功编译的规范化 TAC 写入标准输出。
+- 使用 `-o` 或 `--output` 时，TAC 写入指定文件；`--output=<file>` 也是受支持的写法。
+- 编译诊断写入标准错误。成功时标准错误为空。
+- 编译失败时不会向标准输出写入部分 TAC，也不会用失败结果覆盖既有输出文件。
+- 输入路径与输出路径相同或指向同一文件时会安全拒绝。
+
+退出码：
+
+- `0`：编译成功或显示 `--help`。
+- `1`：词法、语法、语义、TAC 生成或 IR 验证错误。
+- `2`：参数错误、输入读取错误或输入/输出路径冲突。
+- `3`：输出文件写入错误。
+
+### v1.0 Core 功能边界
+
+当前支持：
+
+- `int`、`float`、`char`、`void` 标量类型。
+- 全局和局部标量变量及其初始化规则。
+- 函数原型、定义、参数、调用和递归。
+- 算术、比较、逻辑短路、一元表达式、赋值和显式/隐式类型转换。
+- `if`/`else`、`while`、`do-while`、`for`。
+- `break`、`continue`、`return`，以及 `void` 函数可达正常出口的隐式返回。
+- 类型化 TAC 生成、IR 验证和规范化 TAC 打印。
+
+当前明确不支持：
+
+- 完整 ISO C。
+- 预处理器。
+- 指针。
+- 数组。数组属于后续 v1.1 规划，不属于 v1.0 Core。
+- 结构体、联合体和枚举。
+- 字符串和标准库。
+- 机器码生成、TAC 执行、生产级 TAC VM 和优化器。
+
+## lang 命令行模式（旧 DSL）
 
 以下 PowerShell 示例在仓库根目录运行：
 
@@ -271,32 +356,52 @@ $exe = ".\build\bin\Release\lang.exe"
 
 ## 测试方法
 
-当前测试脚本的分类数量如下，共 **134** 个运行时用例：
+当前测试体系包含四组入口：
+
+| 测试组 | 数量 | 说明 |
+| --- | ---: | --- |
+| CTest | 8 | C++ 单元测试、旧 DSL 系统套件、差分和整数边界测试 |
+| 旧 DSL Python 测试 | 145 | `tests/run_tests.py --suite all` |
+| cfront CLI 测试 | 15 | 真实 `cfront` 进程、输出和诊断契约 |
+| cfront v1.0 Core E2E | 7 | 语言语义、错误矩阵和 TAC/CFG 结构 |
+
+旧 DSL Python 测试的分类数量如下，共 **145** 个运行时用例：
 
 | 分类 | 数量 |
 | --- | ---: |
-| Lexer | 5 |
-| Parser | 23 |
-| IR/循环 | 53 |
+| Lexer | 6 |
+| Parser | 24 |
+| IR/循环 | 56 |
 | CLI | 11 |
-| Interpreter/示例 | 42 |
-| 合计 | 134 |
+| Interpreter/示例 | 48 |
+| 合计 | 145 |
 
-Interpreter/示例的 42 项包含 31 个静态用例和 11 个动态 JSON 示例；11 个示例已经计入 134，不能再次加算。上述数量来自当前测试脚本，不代表本次编辑刚执行了测试。
+IR/循环实际为 56 项，因此上表合计为 6 + 24 + 56 + 11 + 48 = 145。Interpreter/示例的 48 项包含 37 个静态用例和 11 个动态 JSON 示例；11 个示例已经计入 145，不能再次加算。
 
-先完成 Release 构建，然后运行：
+先完成 Windows Release 构建，然后在仓库根目录运行以下四组测试：
 
 ```powershell
+# CTest: 8 项
 ctest --test-dir build -C Release --output-on-failure
+
+# 旧 DSL Python: 145 项
+python -B tests\run_tests.py --exe build\bin\Release\lang.exe --suite all
+
+# cfront CLI: 15 项
+cmake --build build --config Release --target cfront_cli_tests
+
+# cfront v1.0 Core E2E: 7 项
+cmake --build build --config Release --target cfront_v1_core_tests
 ```
 
-也可以直接运行完整测试脚本：
+两个 `cfront` 测试目标依赖 `cfront`，并由 CMake 通过 `$<TARGET_FILE:cfront>` 传入当前 Release 构建的可执行文件。也可以直接从源码根目录调用脚本：
 
 ```powershell
-python -B tests\run_tests.py --exe build\bin\Release\lang.exe --suite all
+python -B tests\cfront_cli_tests.py --exe build\bin\Release\cfront.exe
+python -B tests\cfront_v1_core_tests.py --exe build\bin\Release\cfront.exe
 ```
 
-按类别运行：
+旧 DSL Python 测试也可按类别运行：
 
 ```powershell
 python -B tests\run_tests.py --exe build\bin\Release\lang.exe --suite lexer
@@ -306,13 +411,13 @@ python -B tests\run_tests.py --exe build\bin\Release\lang.exe --suite cli
 python -B tests\run_tests.py --exe build\bin\Release\lang.exe --suite interpreter
 ```
 
-历史执行记录：Stage 4D 的 Python 套件为 134/134 通过；Stage 4E 本地使用 Python 3.13.11 验证为 Python 134/134、CTest 5/5。它们是历史记录，不是本文档编辑时重新执行的结果。Stage 4E 已将 Python 3.13、CTest 和完整 Python 测试接入 GitHub Actions，但真实三平台 Actions 运行尚待推送触发后验证。
+已有 GitHub Actions 三平台验证：提交 `a8b0081` 的 CI Run `50791163291` 在 Windows、Ubuntu、macOS 上均通过。每个平台均执行 CTest 8/8、旧 DSL Python 145/145、cfront CLI 15/15 和 cfront v1.0 Core E2E 7/7。这是现有提交的 CI 结果，不是本次文档修改重新运行的结果。
 
 测试说明见 [docs/testing.md](docs/testing.md)。
 
 ## 已实现与未实现
 
-### 已实现
+### lang（旧 DSL）已实现
 
 - 原有 Lexer、Parser、AST、Interpreter、对象 JSON 输出。
 - 跨行字符串行号维护、词法诊断、AST 文本输出。
@@ -321,15 +426,22 @@ python -B tests\run_tests.py --exe build\bin\Release\lang.exe --suite interprete
 - 表达式、声明/赋值、初始化块、`if/elif/else`、`for`、嵌套循环、`break/continue` 的 TAC 生成。
 - 唯一标签、循环上下文栈、临时变量与用户变量避让。
 - 四模式命令行、帮助、参数与文件错误处理、非零失败退出码。
-- 5 类系统测试和测试用 TAC 结构校验/执行工具。
+- 旧 DSL 测试用 TAC 结构校验/执行工具。
+
+### cfront（v1.0 Core）已实现
+
+- 独立于 `lang` 的 C 子集 CLI、构建目标和完整编译流水线。
+- 标量类型、变量、函数、表达式、转换、条件、循环和流程控制。
+- 类型化 TAC 生成、IR 验证和确定性规范化 TAC 打印。
+- cfront CLI 端到端测试和 v1.0 Core 语义、诊断、TAC/CFG 结构测试。
 
 ### 未实现或明确限制
 
-- 不生成 x86/ARM 汇编，当前中间代码终点为文本 TAC。
-- IR 模式不翻译 `obj(...)`、函数调用和成员访问，并会明确报错。
-- 函数调用、成员访问和数组没有运行时实现；数组也没有语法支持。
-- 没有静态类型检查、常量折叠、优化 pass、SSA 转换或诊断恢复。
-- `tests/tac_validator.py` 仅是测试辅助工具，不是编译器运行时组件。
+- `lang` 的 IR 模式不翻译 `obj(...)`、函数调用和成员访问，并会明确报错；它没有这些特性的运行时实现，数组也没有语法支持。
+- `lang` 没有静态类型检查、常量折叠、优化 pass、SSA 转换或诊断恢复。
+- `cfront` 不是完整 ISO C，不支持预处理器、指针、数组、结构体、联合体、枚举、字符串和标准库；数组属于后续 v1.1 规划。
+- 两个入口都不生成 x86/ARM 汇编或机器码。`cfront` 的输出终点是 TAC 文本，当前没有生产级 TAC VM、TAC 执行器或优化器。
+- `tests/tac_validator.py` 仅是旧 DSL 的测试辅助工具，不是编译器运行时组件，也不是 cfront 的 IR Verifier。
 
 ## 项目结构
 
@@ -340,6 +452,7 @@ lang/
 ├── include/
 │   ├── ast.h
 │   ├── ast_printer.h
+│   ├── cfront/                 # cfront 公开接口：Lexer、Parser、Semantic、TAC、Verifier、Printer
 │   ├── interpreter.h
 │   ├── ir_generator.h
 │   ├── lexer.h
@@ -355,12 +468,16 @@ lang/
 │   ├── main.cpp
 │   ├── parser.cpp
 │   ├── parser_expr.cpp
+│   ├── cfront/                 # cfront 实现与独立 CLI 入口 cfront_main.cpp
 │   └── legacy/reference_compiler.cpp
 ├── examples/
 │   ├── compiler/
 │   ├── in/
 │   └── out/
 ├── tests/
+│   ├── cfront_*.cpp            # cfront 模块与契约测试
+│   ├── cfront_cli_tests.py     # cfront CLI 测试
+│   ├── cfront_v1_core_tests.py # v1.0 Core E2E 测试
 │   ├── run_tests.py
 │   ├── tac_validator.py
 │   └── render_screenshots.ps1
@@ -371,6 +488,7 @@ lang/
     ├── ir.md
     ├── testing.md
     ├── syntax.md
+    ├── cfront/tac-v1.0-core.md
     └── course_design/
 ```
 
